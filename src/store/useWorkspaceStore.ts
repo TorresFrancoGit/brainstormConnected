@@ -884,19 +884,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         tags: [...b.tags, tag],
       }))
     );
+    get().showToast(`Etiqueta "${tag.name}" creada`);
     return tag;
   },
 
   updateTag: (tagId, patch) => {
+    const nextPatch = {
+      ...patch,
+      ...(patch.name !== undefined ? { name: patch.name.trim() || "Etiqueta" } : {}),
+    };
     set((state) =>
       replaceActiveBoard(state, (b) => ({
         ...b,
-        tags: b.tags.map((t) => (t.id === tagId ? { ...t, ...patch } : t)),
+        tags: b.tags.map((t) => (t.id === tagId ? { ...t, ...nextPatch } : t)),
       }))
     );
+    get().showToast("Etiqueta actualizada");
   },
 
   deleteTag: (tagId) => {
+    const existing = getActiveBoard(get()).tags.find((t) => t.id === tagId);
     set((state) => ({
       ...replaceActiveBoard(state, (b) => ({
         ...b,
@@ -911,6 +918,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         tagIds: state.filters.tagIds.filter((id) => id !== tagId),
       },
     }));
+    get().showToast(existing ? `Etiqueta "${existing.name}" eliminada` : "Etiqueta eliminada");
   },
 
   addRelationType: (input) => {
@@ -928,16 +936,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         relationTypes: [...b.relationTypes, rel],
       }))
     );
+    get().showToast(`Relación "${rel.label}" creada`);
     return rel;
   },
 
   updateRelationType: (relId, patch) => {
+    const nextPatch = {
+      ...patch,
+      ...(patch.label !== undefined ? { label: patch.label.trim() || "Relación" } : {}),
+      ...(patch.description !== undefined ? { description: patch.description.trim() } : {}),
+    };
     set((state) =>
       replaceActiveBoard(state, (b) => ({
         ...b,
-        relationTypes: b.relationTypes.map((r) => (r.id === relId ? { ...r, ...patch } : r)),
+        relationTypes: b.relationTypes.map((r) =>
+          r.id === relId ? { ...r, ...nextPatch } : r
+        ),
       }))
     );
+    get().showToast("Tipo de relación actualizado");
   },
 
   deleteRelationType: (relId) => {
@@ -946,6 +963,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       get().showToast("Debe quedar al menos un tipo de relación");
       return;
     }
+    const existing = board.relationTypes.find((r) => r.id === relId);
     const fallbackId = board.relationTypes.find((r) => r.id !== relId)!.id;
     set((state) => ({
       ...replaceActiveBoard(state, (b) => ({
@@ -962,6 +980,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         relationTypeIds: state.filters.relationTypeIds.filter((id) => id !== relId),
       },
     }));
+    get().showToast(
+      existing ? `Relación "${existing.label}" eliminada` : "Tipo de relación eliminado"
+    );
   },
 
   undo: () => {

@@ -9,7 +9,7 @@ import { TopBar } from "./TopBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { RightInspector } from "./RightInspector";
 import { QuickCaptureModal } from "./QuickCaptureModal";
-import { ManageSchemaModal } from "./ManageSchemaModal";
+import { ManageSchemaModal, type SchemaModalTab } from "./ManageSchemaModal";
 
 const OrganicGraphView = dynamic(
   () => import("./OrganicGraphView").then((m) => m.OrganicGraphView),
@@ -74,7 +74,10 @@ export function WorkspaceShell() {
     open: false,
     tab: "capture",
   });
-  const [schemaModalOpen, setSchemaModalOpen] = useState(false);
+  const [schemaModal, setSchemaModal] = useState<{ open: boolean; tab: SchemaModalTab }>({
+    open: false,
+    tab: "tags",
+  });
 
   // Hydrate persisted workspace once on mount & adapt sidebar state to narrow screens
   useEffect(() => {
@@ -125,8 +128,8 @@ export function WorkspaceShell() {
           setQuickModal((prev) => ({ ...prev, open: false }));
           return;
         }
-        if (schemaModalOpen) {
-          setSchemaModalOpen(false);
+        if (schemaModal.open) {
+          setSchemaModal((prev) => ({ ...prev, open: false }));
           return;
         }
         setConnectMode(false);
@@ -175,7 +178,7 @@ export function WorkspaceShell() {
     deleteNode,
     quickModal.open,
     redo,
-    schemaModalOpen,
+    schemaModal.open,
     selectedEdgeId,
     selectedNodeId,
     setConnectMode,
@@ -221,7 +224,7 @@ export function WorkspaceShell() {
         onToggleLeft={() => setLeftOpen((v) => !v)}
         onToggleRight={() => setRightOpen((v) => !v)}
         onOpenQuickCapture={(tab) => setQuickModal({ open: true, tab })}
-        onOpenSchemaModal={() => setSchemaModalOpen(true)}
+        onOpenSchemaModal={(tab = "tags") => setSchemaModal({ open: true, tab })}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -231,7 +234,7 @@ export function WorkspaceShell() {
             visibleNodeCount={filtered.nodes.length}
             visibleEdgeCount={filtered.edges.length}
             impact={impact}
-            onOpenSchemaModal={() => setSchemaModalOpen(true)}
+            onOpenSchemaModal={(tab) => setSchemaModal({ open: true, tab })}
           />
         ) : null}
 
@@ -262,7 +265,13 @@ export function WorkspaceShell() {
           ) : null}
         </main>
 
-        {rightOpen ? <RightInspector board={board} impact={impact} /> : null}
+        {rightOpen ? (
+          <RightInspector
+            board={board}
+            impact={impact}
+            onOpenSchemaModal={(tab) => setSchemaModal({ open: true, tab })}
+          />
+        ) : null}
       </div>
 
       <QuickCaptureModal
@@ -274,9 +283,10 @@ export function WorkspaceShell() {
       />
 
       <ManageSchemaModal
-        open={schemaModalOpen}
+        open={schemaModal.open}
+        initialTab={schemaModal.tab}
         board={board}
-        onClose={() => setSchemaModalOpen(false)}
+        onClose={() => setSchemaModal((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );

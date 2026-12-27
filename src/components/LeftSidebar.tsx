@@ -19,13 +19,14 @@ import type { Board, ImpactAnalysis, ImpactDirection } from "@/types/graph";
 import { buildDegreeMap } from "@/lib/graph-utils";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
+import type { SchemaModalTab } from "./ManageSchemaModal";
 
 interface LeftSidebarProps {
   board: Board;
   visibleNodeCount: number;
   visibleEdgeCount: number;
   impact: ImpactAnalysis | null;
-  onOpenSchemaModal: () => void;
+  onOpenSchemaModal: (tab: SchemaModalTab) => void;
 }
 
 export function LeftSidebar({
@@ -293,8 +294,8 @@ export function LeftSidebar({
             </h2>
             <button
               type="button"
-              onClick={onOpenSchemaModal}
-              title="Gestionar etiquetas"
+              onClick={() => onOpenSchemaModal("tags")}
+              title="Gestionar etiquetas (crear, editar, eliminar)"
               className="text-[10.5px] text-slate-500 hover:text-violet-300"
             >
               <Settings2 className="h-3.5 w-3.5" />
@@ -341,8 +342,8 @@ export function LeftSidebar({
             </h2>
             <button
               type="button"
-              onClick={onOpenSchemaModal}
-              title="Gestionar tipos de relación"
+              onClick={() => onOpenSchemaModal("relations")}
+              title="Gestionar tipos de relación (crear, editar, eliminar)"
               className="text-[10.5px] text-slate-500 hover:text-violet-300"
             >
               <Settings2 className="h-3.5 w-3.5" />

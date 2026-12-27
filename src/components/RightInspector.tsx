@@ -10,6 +10,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Settings2,
   Sparkles,
   Star,
   Trash2,
@@ -32,10 +33,12 @@ import {
 } from "@/lib/graph-utils";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
+import type { SchemaModalTab } from "./ManageSchemaModal";
 
 interface RightInspectorProps {
   board: Board;
   impact: ImpactAnalysis | null;
+  onOpenSchemaModal: (tab: SchemaModalTab) => void;
 }
 
 const STATUS_OPTIONS: Array<{ id: NodeStatus; label: string; dot: string }> = [
@@ -54,7 +57,7 @@ const NODE_COLOR_SWATCHES = [
   "#ec4899",
 ];
 
-export function RightInspector({ board, impact }: RightInspectorProps) {
+export function RightInspector({ board, impact, onOpenSchemaModal }: RightInspectorProps) {
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
   const filters = useWorkspaceStore((s) => s.filters);
@@ -76,6 +79,18 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
   const renameBoard = useWorkspaceStore((s) => s.renameBoard);
   const updateFilters = useWorkspaceStore((s) => s.updateFilters);
   const showToast = useWorkspaceStore((s) => s.showToast);
+
+  // Local draft for board name so trailing spaces / clearing work smoothly while typing
+  const [boardNameDraft, setBoardNameDraft] = useState(board.name);
+  const prevBoardIdForDraft = useRef(board.id);
+  useEffect(() => {
+    if (prevBoardIdForDraft.current !== board.id) {
+      prevBoardIdForDraft.current = board.id;
+      setBoardNameDraft(board.name);
+      return;
+    }
+    setBoardNameDraft((prev) => (prev.trim() === board.name ? prev : board.name));
+  }, [board.id, board.name]);
 
   const selectedNode = useMemo(
     () => board.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -128,6 +143,7 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
         onAddEdge={addEdge}
         onDeleteEdge={deleteEdge}
         onToggleFocus={() => updateFilters({ focusMode: !filters.focusMode })}
+        onOpenSchemaModal={onOpenSchemaModal}
         onShowToast={showToast}
       />
     );
@@ -144,6 +160,7 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
         onUpdateEdge={updateEdge}
         onSwapDirection={swapEdgeDirection}
         onDeleteEdge={deleteEdge}
+        onOpenSchemaModal={onOpenSchemaModal}
       />
     );
   }
@@ -165,8 +182,19 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
         </div>
         <input
           type="text"
-          value={board.name}
-          onChange={(e) => renameBoard(board.id, e.target.value, board.description)}
+          value={boardNameDraft}
+          onChange={(e) => {
+            const val = e.target.value;
+            setBoardNameDraft(val);
+            if (val.trim()) {
+              renameBoard(board.id, val, board.description);
+            }
+          }}
+          onBlur={() => {
+            const cleaned = boardNameDraft.trim() || board.name;
+            setBoardNameDraft(cleaned);
+            renameBoard(board.id, cleaned, board.description);
+          }}
           placeholder="Nombre del tablero…"
           aria-label="Nombre del tablero"
           className="mt-2 w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-sm font-bold text-white transition hover:border-white/10 focus:border-violet-400 focus:bg-[#090b10] focus:px-2 focus:outline-none"
@@ -317,6 +345,7 @@ interface NodeInspectorProps {
   onAddEdge: (source: string, target: string, relationTypeId?: string) => IdeaEdge | null;
   onDeleteEdge: (id: string) => void;
   onToggleFocus: () => void;
+  onOpenSchemaModal: (tab: SchemaModalTab) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -342,6 +371,7 @@ function NodeInspector({
   onAddEdge,
   onDeleteEdge,
   onToggleFocus,
+  onOpenSchemaModal,
   onShowToast,
 }: NodeInspectorProps) {
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -605,9 +635,19 @@ function NodeInspector({
         {/* Tags + Optional Color Override */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
-              Etiquetas
-            </label>
+            <div className="flex items-center gap-1.5">
+              <label className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Etiquetas
+              </label>
+              <button
+                type="button"
+                onClick={() => onOpenSchemaModal("tags")}
+                title="Gestionar etiquetas (crear, editar, eliminar)"
+                className="rounded p-0.5 text-slate-500 transition hover:bg-white/10 hover:text-violet-300"
+              >
+                <Settings2 className="h-3 w-3" />
+              </button>
+            </div>
             <div className="flex items-center gap-1" title="Color personalizado (opcional)">
               <button
                 type="button"
@@ -966,6 +1006,7 @@ interface EdgeInspectorProps {
   ) => void;
   onSwapDirection: (id: string) => void;
   onDeleteEdge: (id: string) => void;
+  onOpenSchemaModal: (tab: SchemaModalTab) => void;
 }
 
 function EdgeInspector({
@@ -977,6 +1018,7 @@ function EdgeInspector({
   onUpdateEdge,
   onSwapDirection,
   onDeleteEdge,
+  onOpenSchemaModal,
 }: EdgeInspectorProps) {
   const source = nodeMap.get(edge.source);
   const target = nodeMap.get(edge.target);
@@ -1029,9 +1071,19 @@ function EdgeInspector({
 
         {/* Relation Type picker */}
         <div>
-          <label className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
-            Tipo de relación
-          </label>
+          <div className="flex items-center justify-between">
+            <label className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Tipo de relación
+            </label>
+            <button
+              type="button"
+              onClick={() => onOpenSchemaModal("relations")}
+              title="Gestionar tipos de relación (crear, editar, eliminar)"
+              className="rounded p-0.5 text-slate-500 transition hover:bg-white/10 hover:text-violet-300"
+            >
+              <Settings2 className="h-3 w-3" />
+            </button>
+          </div>
           <div className="mt-1.5 space-y-1.5">
             {board.relationTypes.map((rel) => {
               const selected = edge.relationTypeId === rel.id;

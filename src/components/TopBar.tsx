@@ -25,6 +25,7 @@ import type { Board } from "@/types/graph";
 import { exportBoardAsJson, parseImportedBoardJson } from "@/lib/storage";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
+import type { SchemaModalTab } from "./ManageSchemaModal";
 
 interface TopBarProps {
   board: Board;
@@ -33,7 +34,7 @@ interface TopBarProps {
   onToggleLeft: () => void;
   onToggleRight: () => void;
   onOpenQuickCapture: (tab: "capture" | "jump") => void;
-  onOpenSchemaModal: () => void;
+  onOpenSchemaModal: (tab?: SchemaModalTab) => void;
 }
 
 export function TopBar({
@@ -461,7 +462,7 @@ export function TopBar({
           </button>
           <button
             type="button"
-            onClick={onOpenSchemaModal}
+            onClick={() => onOpenSchemaModal("tags")}
             title="Personalizar etiquetas y tipos de relación"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
           >
