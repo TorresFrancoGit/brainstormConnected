@@ -64,6 +64,7 @@ export function WorkspaceShell() {
   const clearSelection = useWorkspaceStore((s) => s.clearSelection);
   const deleteNode = useWorkspaceStore((s) => s.deleteNode);
   const deleteEdge = useWorkspaceStore((s) => s.deleteEdge);
+  const toggleFeaturedNode = useWorkspaceStore((s) => s.toggleFeaturedNode);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
 
@@ -151,6 +152,12 @@ export function WorkspaceShell() {
         return;
       }
 
+      if (e.key.toLowerCase() === "s" && !mod && !e.altKey && selectedNodeId) {
+        e.preventDefault();
+        toggleFeaturedNode(selectedNodeId);
+        return;
+      }
+
       if (e.key === "Delete") {
         if (selectedNodeId) {
           deleteNode(selectedNodeId);
@@ -173,6 +180,7 @@ export function WorkspaceShell() {
     selectedNodeId,
     setConnectMode,
     setViewMode,
+    toggleFeaturedNode,
     undo,
   ]);
 

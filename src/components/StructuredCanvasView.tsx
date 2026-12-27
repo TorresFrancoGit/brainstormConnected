@@ -15,7 +15,17 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
 } from "@xyflow/react";
-import { ArrowRightLeft, Compass, LayoutGrid, Plus, RotateCcw, X } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Compass,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  Plus,
+  RotateCcw,
+  Star,
+  X,
+} from "lucide-react";
 import type {
   Board,
   IdeaEdge,
@@ -26,10 +36,12 @@ import type {
 } from "@/types/graph";
 import {
   buildDegreeMap,
+  extractWikiLinks,
   resolveEdgeRelation,
   resolveNodeColor,
 } from "@/lib/graph-utils";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { cn } from "@/lib/cn";
 import { IdeaCardNode, type IdeaCardFlowNode } from "./canvas/IdeaCardNode";
 import { RelationEdge, type RelationFlowEdge } from "./canvas/RelationEdge";
 
@@ -57,6 +69,7 @@ function StructuredCanvasInner({
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
   const filters = useWorkspaceStore((s) => s.filters);
+  const compactCards = useWorkspaceStore((s) => s.compactCards);
   const focusRequestCounter = useWorkspaceStore((s) => s.focusRequestCounter);
   const focusRequestNodeId = useWorkspaceStore((s) => s.focusRequestNodeId);
 
@@ -68,6 +81,7 @@ function StructuredCanvasInner({
   const updateNodeCanvasPosition = useWorkspaceStore((s) => s.updateNodeCanvasPosition);
   const syncGraphToCanvas = useWorkspaceStore((s) => s.syncGraphToCanvas);
   const autoArrangeCanvas = useWorkspaceStore((s) => s.autoArrangeCanvas);
+  const setCompactCards = useWorkspaceStore((s) => s.setCompactCards);
   const updateFilters = useWorkspaceStore((s) => s.updateFilters);
   const resetFilters = useWorkspaceStore((s) => s.resetFilters);
   const showToast = useWorkspaceStore((s) => s.showToast);
@@ -97,6 +111,7 @@ function StructuredCanvasInner({
         .filter((t): t is TagDefinition => Boolean(t));
       const impactDistance = impact?.distances.get(node.id);
       const dimmed = Boolean(impact) && impactDistance === undefined;
+      const deg = degreeMap.get(node.id);
 
       return {
         id: node.id,
@@ -109,15 +124,27 @@ function StructuredCanvasInner({
           accentColor,
           tags,
           status: node.status,
-          degree: degreeMap.get(node.id)?.total ?? 0,
+          featured: Boolean(node.featured),
+          inDegree: deg?.in ?? 0,
+          outDegree: deg?.out ?? 0,
+          wikiLinkCount: extractWikiLinks(node.notes).length,
           pinned: node.pinned,
+          compact: compactCards,
           dimmed,
           impactDistance,
           isSearchMatch: matchingSearchIds.has(node.id),
         },
       };
     });
-  }, [visibleNodes, tagMap, degreeMap, selectedNodeId, impact, matchingSearchIds]);
+  }, [
+    visibleNodes,
+    tagMap,
+    degreeMap,
+    selectedNodeId,
+    impact,
+    matchingSearchIds,
+    compactCards,
+  ]);
 
   const [rfNodes, setRfNodes] = useState<IdeaCardFlowNode[]>(computedFlowNodes);
   const isDraggingRef = useRef(false);
@@ -133,6 +160,29 @@ function StructuredCanvasInner({
     for (const n of rfNodes) map.set(n.id, n.position);
     return map;
   }, [rfNodes]);
+
+  // Compute curvature offset for parallel edges between the same pair of cards
+  const parallelOffsetMap = useMemo(() => {
+    const buckets = new Map<string, string[]>();
+    for (const e of visibleEdges) {
+      const pairKey =
+        e.source < e.target ? `${e.source}__${e.target}` : `${e.target}__${e.source}`;
+      const list = buckets.get(pairKey) ?? [];
+      list.push(e.id);
+      buckets.set(pairKey, list);
+    }
+    const offsets = new Map<string, number>();
+    for (const ids of buckets.values()) {
+      if (ids.length === 1) {
+        offsets.set(ids[0], 0);
+      } else {
+        ids.forEach((id, idx) => {
+          offsets.set(id, (idx - (ids.length - 1) / 2) * 56);
+        });
+      }
+    }
+    return offsets;
+  }, [visibleEdges]);
 
   const rfEdges = useMemo<RelationFlowEdge[]>(() => {
     return visibleEdges.map((edge) => {
@@ -179,10 +229,11 @@ function StructuredCanvasInner({
           dimmed,
           impacted,
           hasNote: Boolean(edge.note?.trim()),
+          parallelOffset: parallelOffsetMap.get(edge.id) ?? 0,
         },
       };
     });
-  }, [visibleEdges, relationMap, selectedEdgeId, impact, rfNodePosMap]);
+  }, [visibleEdges, relationMap, selectedEdgeId, impact, rfNodePosMap, parallelOffsetMap]);
 
   // Fit view when board switches
   const prevBoardIdRef = useRef(board.id);
@@ -200,7 +251,7 @@ function StructuredCanvasInner({
     if (!focusRequestNodeId || focusRequestCounter === 0) return;
     const node = visibleNodes.find((n) => n.id === focusRequestNodeId);
     if (!node) return;
-    void setCenter(node.canvasPos.x + 124, node.canvasPos.y + 64, {
+    void setCenter(node.canvasPos.x + 134, node.canvasPos.y + 70, {
       zoom: 1.05,
       duration: 320,
     });
@@ -233,6 +284,15 @@ function StructuredCanvasInner({
     [addEdge, showToast]
   );
 
+  const onNodeDoubleClick = useCallback((_: React.MouseEvent, node: IdeaCardFlowNode) => {
+    useWorkspaceStore.setState((s) => ({
+      selectedNodeId: node.id,
+      selectedEdgeId: null,
+      titleFocusCounter: s.titleFocusCounter + 1,
+      titleFocusNodeId: node.id,
+    }));
+  }, []);
+
   const onPaneDoubleClick = useCallback(
     (event: React.MouseEvent) => {
       const target = event.target as HTMLElement | null;
@@ -250,7 +310,7 @@ function StructuredCanvasInner({
       });
       const created = addNode({
         title: "Nueva idea",
-        canvasPos: { x: Math.round(flowPos.x - 124), y: Math.round(flowPos.y - 50) },
+        canvasPos: { x: Math.round(flowPos.x - 134), y: Math.round(flowPos.y - 55) },
         graphPos: { x: Math.round(flowPos.x * 0.55), y: Math.round(flowPos.y * 0.55) },
         autoFocusTitle: true,
       });
@@ -262,6 +322,7 @@ function StructuredCanvasInner({
   const impactOrigin = impact
     ? board.nodes.find((n) => n.id === impact.originId) ?? null
     : null;
+  const featuredCount = visibleNodes.filter((n) => n.featured).length;
 
   return (
     <div
@@ -279,6 +340,7 @@ function StructuredCanvasInner({
         onNodeDragStop={onNodeDragStop}
         onConnect={onConnect}
         onNodeClick={(_, node) => selectNode(node.id)}
+        onNodeDoubleClick={onNodeDoubleClick}
         onEdgeClick={(_, edge) => selectEdge(edge.id)}
         onPaneClick={() => clearSelection()}
         fitView
@@ -302,33 +364,46 @@ function StructuredCanvasInner({
           zoomable
           nodeColor={(n) => {
             const d = n.data as IdeaCardFlowNode["data"] | undefined;
-            return d?.accentColor ?? "#8b5cf6";
+            return d?.featured ? "#f59e0b" : d?.accentColor ?? "#8b5cf6";
           }}
           maskColor="rgba(9, 11, 16, 0.72)"
         />
       </ReactFlow>
 
-      {/* Active Focus Banner */}
-      {impact && impactOrigin ? (
-        <div className="pointer-events-auto absolute top-4 left-4 z-20 flex items-center gap-2 rounded-xl border border-violet-400/35 bg-[#121626]/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
-          <Compass className="h-3.5 w-3.5 text-violet-400" />
-          <span className="text-slate-300">
-            Foco: <strong className="text-white">{impactOrigin.title}</strong>
-          </span>
-          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
-            {filters.focusDepth} {filters.focusDepth === 1 ? "salto" : "saltos"} ·{" "}
-            {Math.max(0, impact.distances.size - 1)} alcanzadas
-          </span>
-          <button
-            type="button"
-            onClick={() => updateFilters({ focusMode: false })}
-            title="Salir del Modo Foco"
-            className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ) : null}
+      {/* Top-left floating badges */}
+      <div className="pointer-events-none absolute top-4 left-4 z-20 flex flex-wrap items-center gap-2">
+        {impact && impactOrigin ? (
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-violet-400/35 bg-[#121626]/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
+            <Compass className="h-3.5 w-3.5 text-violet-400" />
+            <span className="text-slate-300">
+              Foco: <strong className="text-white">{impactOrigin.title}</strong>
+            </span>
+            <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+              {filters.focusDepth} {filters.focusDepth === 1 ? "salto" : "saltos"} ·{" "}
+              {Math.max(0, impact.distances.size - 1)} alcanzadas
+            </span>
+            <button
+              type="button"
+              onClick={() => updateFilters({ focusMode: false })}
+              title="Salir del Modo Foco"
+              className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+
+        {featuredCount > 0 ? (
+          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-[#161322]/88 px-2.5 py-1.5 text-[11px] text-amber-200 shadow-lg backdrop-blur">
+            <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+            <span>
+              {featuredCount === 1
+                ? "1 ficha central"
+                : `${featuredCount} fichas centrales`}
+            </span>
+          </div>
+        ) : null}
+      </div>
 
       {/* Empty state if filters hide all cards */}
       {visibleNodes.length === 0 ? (
@@ -366,7 +441,25 @@ function StructuredCanvasInner({
             className="flex h-8 items-center gap-1.5 rounded-lg bg-violet-500/20 px-2.5 text-xs font-medium text-violet-200 transition hover:bg-violet-500/30"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Tarjeta</span>
+            <span>Ficha</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompactCards(!compactCards)}
+            title={compactCards ? "Mostrar notas completas en fichas" : "Modo compacto de fichas"}
+            className={cn(
+              "flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition",
+              compactCards
+                ? "bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                : "text-slate-300 hover:bg-white/10 hover:text-white"
+            )}
+          >
+            {compactCards ? (
+              <Maximize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Minimize2 className="h-3.5 w-3.5" />
+            )}
+            <span>{compactCards ? "Detalladas" : "Compactas"}</span>
           </button>
           <button
             type="button"
@@ -376,7 +469,7 @@ function StructuredCanvasInner({
                 void fitView({ padding: 0.2, duration: 320 });
               });
             }}
-            title="Distribuir tarjetas automáticamente por importancia"
+            title="Distribuir fichas por centralidad sin superponerlas"
             className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
           >
             <LayoutGrid className="h-3.5 w-3.5" />

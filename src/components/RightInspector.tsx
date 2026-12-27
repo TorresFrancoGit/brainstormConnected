@@ -11,6 +11,7 @@ import {
   PinOff,
   Plus,
   Sparkles,
+  Star,
   Trash2,
   Unlink,
 } from "lucide-react";
@@ -66,6 +67,7 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
   const updateNode = useWorkspaceStore((s) => s.updateNode);
   const deleteNode = useWorkspaceStore((s) => s.deleteNode);
   const togglePinNode = useWorkspaceStore((s) => s.togglePinNode);
+  const toggleFeaturedNode = useWorkspaceStore((s) => s.toggleFeaturedNode);
   const syncWikiLinksForNode = useWorkspaceStore((s) => s.syncWikiLinksForNode);
   const addEdge = useWorkspaceStore((s) => s.addEdge);
   const updateEdge = useWorkspaceStore((s) => s.updateEdge);
@@ -121,6 +123,7 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
         onUpdateNode={updateNode}
         onDeleteNode={deleteNode}
         onTogglePin={togglePinNode}
+        onToggleFeatured={toggleFeaturedNode}
         onSyncWikiLinks={syncWikiLinksForNode}
         onAddEdge={addEdge}
         onDeleteEdge={deleteEdge}
@@ -147,6 +150,7 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
 
   // Board Overview when nothing is selected
   const degreeMap = buildDegreeMap(board.nodes, board.edges);
+  const featuredNodes = board.nodes.filter((n) => Boolean(n.featured));
   const hubs = board.nodes
     .toSorted((a, b) => (degreeMap.get(b.id)?.total ?? 0) - (degreeMap.get(a.id)?.total ?? 0))
     .slice(0, 6);
@@ -178,6 +182,44 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
       </div>
 
       <div className="flex-1 space-y-5 overflow-y-auto p-4">
+        <section>
+          <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
+            <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+            Ideas centrales ({featuredNodes.length})
+          </h3>
+          {featuredNodes.length > 0 ? (
+            <div className="mt-2 space-y-1">
+              {featuredNodes.map((node) => (
+                <div
+                  key={node.id}
+                  className="flex items-center justify-between rounded-lg border border-amber-400/20 bg-amber-500/[0.06] px-2.5 py-1.5 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => selectNode(node.id, true, true)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-amber-100 hover:text-white"
+                  >
+                    <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
+                    <span className="truncate font-semibold">{node.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleFeaturedNode(node.id)}
+                    title="Quitar de centrales"
+                    className="ml-2 shrink-0 text-[10px] text-amber-300/70 hover:text-amber-100"
+                  >
+                    Quitar
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Destacá una o más ideas (tecla <kbd className="font-mono text-slate-300">S</kbd>) para anclarlas al centro del grafo.
+            </p>
+          )}
+        </section>
+
         <section>
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Ideas más conectadas (Núcleos)
@@ -235,6 +277,7 @@ export function RightInspector({ board, impact }: RightInspectorProps) {
           <ul className="mt-1.5 space-y-1">
             <li>• <kbd className="font-mono text-slate-300">Doble clic</kbd> en el mapa: crear idea</li>
             <li>• <kbd className="font-mono text-slate-300">1</kbd> / <kbd className="font-mono text-slate-300">2</kbd>: cambiar Grafo / Lienzo</li>
+            <li>• <kbd className="font-mono text-amber-300">S</kbd>: destacar idea en el centro</li>
             <li>• <kbd className="font-mono text-slate-300">N</kbd>: captura rápida con enlace</li>
             <li>• <kbd className="font-mono text-slate-300">Ctrl + K</kbd>: saltar a cualquier idea</li>
             <li>• <kbd className="font-mono text-slate-300">Shift + arrastrar</kbd> en Grafo: conectar</li>
@@ -262,11 +305,14 @@ interface NodeInspectorProps {
   onAddNode: (input: { title: string; connectFromId?: string }) => IdeaNode;
   onUpdateNode: (
     id: string,
-    patch: Partial<Pick<IdeaNode, "title" | "notes" | "tagIds" | "status" | "color" | "pinned">>,
+    patch: Partial<
+      Pick<IdeaNode, "title" | "notes" | "tagIds" | "status" | "color" | "pinned" | "featured">
+    >,
     coalesceKey?: string
   ) => void;
   onDeleteNode: (id: string) => void;
   onTogglePin: (id: string) => void;
+  onToggleFeatured: (id: string) => void;
   onSyncWikiLinks: (id: string) => number;
   onAddEdge: (source: string, target: string, relationTypeId?: string) => IdeaEdge | null;
   onDeleteEdge: (id: string) => void;
@@ -291,6 +337,7 @@ function NodeInspector({
   onUpdateNode,
   onDeleteNode,
   onTogglePin,
+  onToggleFeatured,
   onSyncWikiLinks,
   onAddEdge,
   onDeleteEdge,
@@ -462,17 +509,34 @@ function NodeInspector({
         <div className="flex items-center gap-1">
           <button
             type="button"
+            onClick={() => onToggleFeatured(node.id)}
+            title={
+              node.featured
+                ? "Quitar de ideas centrales (tecla S)"
+                : "Destacar y llevar al centro del grafo (tecla S)"
+            }
+            className={cn(
+              "flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition",
+              node.featured
+                ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/50"
+                : "bg-white/[0.05] text-slate-300 hover:bg-white/10 hover:text-amber-200"
+            )}
+          >
+            <Star className={cn("h-3.5 w-3.5", node.featured ? "fill-amber-400 text-amber-400" : "")} />
+            <span>{node.featured ? "Central" : "Destacar"}</span>
+          </button>
+          <button
+            type="button"
             onClick={onToggleFocus}
             title="Activar/desactivar Modo Foco en esta idea"
             className={cn(
-              "flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition",
+              "flex h-7 w-7 items-center justify-center rounded-md transition",
               focusMode
                 ? "bg-violet-500 text-white"
                 : "bg-white/[0.05] text-slate-300 hover:bg-white/10"
             )}
           >
             <Compass className="h-3.5 w-3.5" />
-            <span>Foco</span>
           </button>
           <button
             type="button"

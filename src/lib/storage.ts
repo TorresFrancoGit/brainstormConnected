@@ -91,6 +91,7 @@ export function sanitizeBoard(raw: Board): Board {
             ? n.status
             : "idea",
         color: typeof n.color === "string" ? n.color : undefined,
+        featured: Boolean(n.featured),
         canvasPos,
         graphPos,
         pinned: Boolean(n.pinned),

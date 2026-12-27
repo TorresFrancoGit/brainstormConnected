@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  forceCenter,
   forceCollide,
   forceLink,
   forceManyBody,
+  forceRadial,
   forceSimulation,
   forceX,
   forceY,
+  type Force,
   type Simulation,
   type SimulationLinkDatum,
   type SimulationNodeDatum,
@@ -25,7 +26,9 @@ import {
   Pin,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Star,
   X,
 } from "lucide-react";
 import type {
@@ -39,8 +42,12 @@ import type {
 } from "@/types/graph";
 import {
   buildDegreeMap,
+  computeCentralityLayoutTargets,
+  computeNodeCollisionRadius,
+  getGraphNodeRadius,
   resolveEdgeRelation,
   resolveNodeColor,
+  type NodeCentralityTarget,
 } from "@/lib/graph-utils";
 import { liveGraphPositions } from "@/lib/live-graph-positions";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
@@ -50,6 +57,8 @@ interface SimNode extends SimulationNodeDatum {
   id: string;
   x: number;
   y: number;
+  vx?: number;
+  vy?: number;
   fx?: number | null;
   fy?: number | null;
 }
@@ -75,6 +84,7 @@ interface RenderPropsRef {
   tagMap: Map<string, TagDefinition>;
   relationMap: Map<string, RelationType>;
   degreeMap: Map<string, { in: number; out: number; total: number }>;
+  centralityMap: Map<string, NodeCentralityTarget>;
   matchingSearchIds: Set<string>;
   impact: ImpactAnalysis | null;
   selectedNodeId: string | null;
@@ -85,10 +95,19 @@ interface RenderPropsRef {
   showEdgeLabels: "auto" | "always" | "hover";
   defaultRelColor: string;
   defaultRelLabel: string;
+  hasFeatured: boolean;
+  linkDistance: number;
 }
 
-function getNodeRadius(degree: number): number {
-  return Math.min(22, 9 + Math.sqrt(degree) * 3.1);
+interface Rect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -136,6 +155,126 @@ function distanceToQuadratic(
   return min;
 }
 
+function drawStarGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number
+) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = (i * Math.PI) / 5 - Math.PI / 2;
+    const x = cx + Math.cos(angle) * r;
+    const y = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+/**
+ * Custom horizontal label-box anti-collapse force:
+ * Text labels are wider horizontally than vertically, so gentle rectangular
+ * separation keeps neighboring arguments from collapsing into overlapping text piles.
+ */
+function createLabelSeparationForce(
+  getCollisionPadding: () => number,
+  getNodeMap: () => Map<string, IdeaNode>
+): Force<SimNode, SimLink> {
+  let simNodes: SimNode[] = [];
+
+  const force = ((alpha: number) => {
+    const padding = getCollisionPadding();
+    const nodeMap = getNodeMap();
+    const n = simNodes.length;
+    if (n < 2) return;
+
+    const minDxBase = 96 + padding * 1.15;
+    const minDyBase = 44 + padding * 0.55;
+    const strength = 0.22 * alpha;
+
+    for (let i = 0; i < n; i++) {
+      const a = simNodes[i];
+      const nodeA = nodeMap.get(a.id);
+      const halfWa = Math.min(72, (nodeA?.title.length ?? 10) * 3.1 + 18);
+
+      for (let j = i + 1; j < n; j++) {
+        const b = simNodes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+
+        const nodeB = nodeMap.get(b.id);
+        const halfWb = Math.min(72, (nodeB?.title.length ?? 10) * 3.1 + 18);
+        const minDx = Math.max(minDxBase, halfWa + halfWb);
+        const minDy = minDyBase;
+
+        const absDx = Math.abs(dx);
+        const absDy = Math.abs(dy);
+
+        if (absDx < minDx && absDy < minDy) {
+          const overlapX = minDx - absDx;
+          const overlapY = minDy - absDy;
+
+          // Push along whichever axis resolves overlap fastest without violently flinging nodes
+          if (overlapY < overlapX * 0.72) {
+            const signY = dy >= 0 ? 1 : -1;
+            const push = Math.min(14, overlapY * strength);
+            if (a.fy == null) a.vy = (a.vy ?? 0) - signY * push;
+            if (b.fy == null) b.vy = (b.vy ?? 0) + signY * push;
+          } else {
+            const signX = dx >= 0 ? 1 : -1;
+            const push = Math.min(14, overlapX * strength * 0.8);
+            if (a.fx == null) a.vx = (a.vx ?? 0) - signX * push;
+            if (b.fx == null) b.vx = (b.vx ?? 0) + signX * push;
+          }
+        }
+      }
+    }
+  }) as Force<SimNode, SimLink>;
+
+  force.initialize = (nodes: SimNode[]) => {
+    simNodes = nodes;
+  };
+
+  return force;
+}
+
+/**
+ * Custom centrality anchor force: pulls featured (starred) nodes cleanly into
+ * the center (or an evenly distributed central ring when multiple nodes are featured).
+ */
+function createFeaturedAnchorForce(
+  getCentralityMap: () => Map<string, NodeCentralityTarget>,
+  getCentralityStrength: () => number
+): Force<SimNode, SimLink> {
+  let simNodes: SimNode[] = [];
+
+  const force = ((alpha: number) => {
+    const cMap = getCentralityMap();
+    const k = Math.max(0.18, getCentralityStrength() * 0.34) * alpha;
+    for (const node of simNodes) {
+      const target = cMap.get(node.id);
+      if (!target || !target.featured || target.anchorX === null || target.anchorY === null) {
+        continue;
+      }
+      if (node.fx == null) {
+        node.vx = (node.vx ?? 0) + (target.anchorX - node.x) * k;
+      }
+      if (node.fy == null) {
+        node.vy = (node.vy ?? 0) + (target.anchorY - node.y) * k;
+      }
+    }
+  }) as Force<SimNode, SimLink>;
+
+  force.initialize = (nodes: SimNode[]) => {
+    simNodes = nodes;
+  };
+
+  return force;
+}
+
 export function OrganicGraphView({
   board,
   visibleNodes,
@@ -154,6 +293,7 @@ export function OrganicGraphView({
   const defaultRelationTypeId = useWorkspaceStore((s) => s.defaultRelationTypeId);
   const focusRequestCounter = useWorkspaceStore((s) => s.focusRequestCounter);
   const focusRequestNodeId = useWorkspaceStore((s) => s.focusRequestNodeId);
+  const reheatCounter = useWorkspaceStore((s) => s.reheatCounter);
 
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const selectEdge = useWorkspaceStore((s) => s.selectEdge);
@@ -162,6 +302,7 @@ export function OrganicGraphView({
   const addEdge = useWorkspaceStore((s) => s.addEdge);
   const setConnectMode = useWorkspaceStore((s) => s.setConnectMode);
   const updatePhysics = useWorkspaceStore((s) => s.updatePhysics);
+  const reheatGraph = useWorkspaceStore((s) => s.reheatGraph);
   const updateFilters = useWorkspaceStore((s) => s.updateFilters);
   const resetFilters = useWorkspaceStore((s) => s.resetFilters);
   const updateNodeGraphPosition = useWorkspaceStore((s) => s.updateNodeGraphPosition);
@@ -193,11 +334,24 @@ export function OrganicGraphView({
     [visibleNodes, visibleEdges]
   );
 
+  const centralityMap = useMemo(
+    () => computeCentralityLayoutTargets(visibleNodes, visibleEdges, physics.linkDistance),
+    [visibleNodes, visibleEdges, physics.linkDistance]
+  );
+
+  const hasFeatured = useMemo(
+    () => visibleNodes.some((n) => Boolean(n.featured)),
+    [visibleNodes]
+  );
+
   const defaultRel = relationMap.get(defaultRelationTypeId) ?? board.relationTypes[0];
 
-  // Structural topology key: prevents editing node titles/notes/tags from restarting physics!
+  // Structural topology key: includes featured + pinned so editing text/notes NEVER jolts physics,
+  // while starring/featuring or changing connections smoothly reorganizes centrality!
   const topologyKey = useMemo(() => {
-    const nKey = visibleNodes.map((n) => `${n.id}:${n.pinned ? 1 : 0}`).join("|");
+    const nKey = visibleNodes
+      .map((n) => `${n.id}:${n.pinned ? 1 : 0}:${n.featured ? 1 : 0}`)
+      .join("|");
     const eKey = visibleEdges.map((e) => `${e.id}:${e.source}>${e.target}`).join("|");
     return `${board.id}#${nKey}#${eKey}`;
   }, [board.id, visibleNodes, visibleEdges]);
@@ -240,6 +394,7 @@ export function OrganicGraphView({
     tagMap,
     relationMap,
     degreeMap,
+    centralityMap,
     matchingSearchIds,
     impact,
     selectedNodeId,
@@ -250,6 +405,8 @@ export function OrganicGraphView({
     showEdgeLabels: physics.showEdgeLabels,
     defaultRelColor: defaultRel?.color ?? "#8b5cf6",
     defaultRelLabel: defaultRel?.label ?? "Relacionado",
+    hasFeatured,
+    linkDistance: physics.linkDistance,
   });
 
   renderPropsRef.current = {
@@ -259,6 +416,7 @@ export function OrganicGraphView({
     tagMap,
     relationMap,
     degreeMap,
+    centralityMap,
     matchingSearchIds,
     impact,
     selectedNodeId,
@@ -269,6 +427,8 @@ export function OrganicGraphView({
     showEdgeLabels: physics.showEdgeLabels,
     defaultRelColor: defaultRel?.color ?? "#8b5cf6",
     defaultRelLabel: defaultRel?.label ?? "Relacionado",
+    hasFeatured,
+    linkDistance: physics.linkDistance,
   };
 
   // Precompute curvature offsets for parallel edges between same pair
@@ -290,7 +450,7 @@ export function OrganicGraphView({
         curves.set(ids[0], 0);
       } else {
         ids.forEach((id, index) => {
-          const offset = (index - (ids.length - 1) / 2) * 34;
+          const offset = (index - (ids.length - 1) / 2) * 38;
           curves.set(id, offset);
         });
       }
@@ -335,10 +495,10 @@ export function OrganicGraphView({
       if (n.y > maxY) maxY = n.y;
     }
 
-    const padding = 110;
-    const spanX = Math.max(220, maxX - minX + padding * 2);
-    const spanY = Math.max(220, maxY - minY + padding * 2);
-    const scale = Math.min(1.45, Math.max(0.32, Math.min(width / spanX, height / spanY)));
+    const padding = 125;
+    const spanX = Math.max(260, maxX - minX + padding * 2);
+    const spanY = Math.max(260, maxY - minY + padding * 2);
+    const scale = Math.min(1.4, Math.max(0.28, Math.min(width / spanX, height / spanY)));
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     const nextTransform = zoomIdentity
@@ -355,7 +515,88 @@ export function OrganicGraphView({
     select(canvas).call(zb.scaleBy, factor);
   }, []);
 
-  // Synchronize board topology into D3 simulation ONLY when topology or pinning changes
+  const configureSimulationForces = useCallback((sim: Simulation<SimNode, SimLink>) => {
+    const p = physicsRef.current;
+    const getLinkDist = (link: SimLink): number => {
+      const srcId = typeof link.source === "string" ? link.source : link.source.id;
+      const tgtId = typeof link.target === "string" ? link.target : link.target.id;
+      const rp = renderPropsRef.current;
+      const degS = rp.degreeMap.get(srcId)?.total ?? 1;
+      const degT = rp.degreeMap.get(tgtId)?.total ?? 1;
+      const featuredTouch =
+        Boolean(rp.nodeMap.get(srcId)?.featured) || Boolean(rp.nodeMap.get(tgtId)?.featured);
+      return p.linkDistance + (featuredTouch ? 30 : 0) + Math.min(68, (degS + degT) * 4.2);
+    };
+
+    const getLinkStrength = (link: SimLink): number => {
+      const srcId = typeof link.source === "string" ? link.source : link.source.id;
+      const tgtId = typeof link.target === "string" ? link.target : link.target.id;
+      const rp = renderPropsRef.current;
+      const degS = rp.degreeMap.get(srcId)?.total ?? 1;
+      const degT = rp.degreeMap.get(tgtId)?.total ?? 1;
+      // Soften hub-to-hub springs so dense triangles don't collapse into tight knots
+      return Math.max(0.18, 0.5 / Math.sqrt(Math.max(1, Math.min(degS, degT))));
+    };
+
+    const linkForce = sim.force("link") as
+      | ReturnType<typeof forceLink<SimNode, SimLink>>
+      | undefined;
+    if (linkForce) {
+      linkForce.distance(getLinkDist).strength(getLinkStrength);
+    }
+
+    const chargeForce = sim.force("charge") as ReturnType<typeof forceManyBody<SimNode>> | undefined;
+    if (chargeForce) {
+      chargeForce
+        .strength((d) => {
+          const isFeatured = Boolean(renderPropsRef.current.nodeMap.get(d.id)?.featured);
+          return isFeatured ? p.chargeStrength * 1.4 : p.chargeStrength;
+        })
+        .distanceMin(32)
+        .distanceMax(820);
+    }
+
+    const radialForce = sim.force("radial") as ReturnType<typeof forceRadial<SimNode>> | undefined;
+    if (radialForce) {
+      radialForce
+        .radius((d) => {
+          const c = renderPropsRef.current.centralityMap.get(d.id);
+          return c ? c.targetRadius : p.linkDistance * 1.8;
+        })
+        .strength((d) => {
+          const c = renderPropsRef.current.centralityMap.get(d.id);
+          if (!c || c.featured) return 0; // Featured nodes are pulled by featuredAnchor force
+          const tierWeight = c.tier === 1 ? 0.17 : c.tier === 2 ? 0.14 : c.tier === 4 ? 0.12 : 0.11;
+          return tierWeight * p.centralityStrength;
+        });
+    }
+
+    // Gentle fallback gravity only when centrality slider is near 0 so graph never drifts off-canvas
+    const fallbackGravity = Math.max(0.008, (1 - p.centralityStrength) * p.centerStrength);
+    const xForce = sim.force("x") as ReturnType<typeof forceX<SimNode>> | undefined;
+    const yForce = sim.force("y") as ReturnType<typeof forceY<SimNode>> | undefined;
+    if (xForce) xForce.strength(fallbackGravity);
+    if (yForce) yForce.strength(fallbackGravity);
+
+    const collideForce = sim.force("collide") as ReturnType<typeof forceCollide<SimNode>> | undefined;
+    if (collideForce) {
+      collideForce
+        .radius((d) => {
+          const rp = renderPropsRef.current;
+          const node = rp.nodeMap.get(d.id);
+          const deg = rp.degreeMap.get(d.id)?.total ?? 0;
+          return computeNodeCollisionRadius(
+            node ?? { title: "", featured: false },
+            deg,
+            p.collisionPadding
+          );
+        })
+        .strength(0.95)
+        .iterations(4);
+    }
+  }, []);
+
+  // Synchronize board topology into D3 simulation ONLY when topology, pinning, or featured changes
   const prevBoardIdRef = useRef<string>(board.id);
   const prevTopologyKeyRef = useRef<string>("");
   useEffect(() => {
@@ -375,11 +616,22 @@ export function OrganicGraphView({
     const nextMap = new Map<string, SimNode>();
     const rpNodes = renderPropsRef.current.nodes;
     const rpEdges = renderPropsRef.current.edges;
+    const seenCoords = new Set<string>();
 
-    for (const node of rpNodes) {
+    rpNodes.forEach((node, idx) => {
       const prev = existing.get(node.id);
-      const x = prev ? prev.x : node.graphPos?.x ?? node.canvasPos.x * 0.55;
-      const y = prev ? prev.y : node.graphPos?.y ?? node.canvasPos.y * 0.55;
+      let x = prev ? prev.x : node.graphPos?.x ?? node.canvasPos.x * 0.55;
+      let y = prev ? prev.y : node.graphPos?.y ?? node.canvasPos.y * 0.55;
+
+      // Guard against zero-distance singularities when two nodes share identical coordinates
+      const coordKey = `${Math.round(x)}_${Math.round(y)}`;
+      if (seenCoords.has(coordKey)) {
+        const goldenAngle = idx * 2.3999632;
+        x += Math.cos(goldenAngle) * 18;
+        y += Math.sin(goldenAngle) * 18;
+      }
+      seenCoords.add(`${Math.round(x)}_${Math.round(y)}`);
+
       const simNode: SimNode = prev ?? { id: node.id, x, y };
       simNode.x = x;
       simNode.y = y;
@@ -397,7 +649,7 @@ export function OrganicGraphView({
 
       nextMap.set(node.id, simNode);
       liveGraphPositions.set(node.id, { x: simNode.x, y: simNode.y });
-    }
+    });
 
     simNodesRef.current = nextMap;
     const simNodesArray = Array.from(nextMap.values());
@@ -415,23 +667,31 @@ export function OrganicGraphView({
       const sim = forceSimulation<SimNode>(simNodesArray)
         .force(
           "link",
-          forceLink<SimNode, SimLink>(simLinksArray)
-            .id((d) => d.id)
-            .distance(p.linkDistance)
-            .strength(0.55)
+          forceLink<SimNode, SimLink>(simLinksArray).id((d) => d.id)
         )
-        .force("charge", forceManyBody<SimNode>().strength(p.chargeStrength))
-        .force("x", forceX<SimNode>(0).strength(p.centerStrength))
-        .force("y", forceY<SimNode>(0).strength(p.centerStrength))
-        .force("center", forceCenter<SimNode>(0, 0).strength(0.02))
+        .force("charge", forceManyBody<SimNode>())
+        .force("radial", forceRadial<SimNode>(p.linkDistance * 1.5, 0, 0))
         .force(
-          "collide",
-          forceCollide<SimNode>().radius((d) => {
-            const deg = renderPropsRef.current.degreeMap.get(d.id)?.total ?? 0;
-            return getNodeRadius(deg) + 18;
-          })
+          "featuredAnchor",
+          createFeaturedAnchorForce(
+            () => renderPropsRef.current.centralityMap,
+            () => physicsRef.current.centralityStrength
+          )
         )
-        .alphaDecay(0.035);
+        .force("x", forceX<SimNode>(0))
+        .force("y", forceY<SimNode>(0))
+        .force("collide", forceCollide<SimNode>())
+        .force(
+          "labelSpread",
+          createLabelSeparationForce(
+            () => physicsRef.current.collisionPadding,
+            () => renderPropsRef.current.nodeMap
+          )
+        )
+        .velocityDecay(0.42)
+        .alphaDecay(0.028);
+
+      configureSimulationForces(sim);
 
       sim.on("tick", () => {
         for (const [id, sn] of simNodesRef.current.entries()) {
@@ -456,15 +716,16 @@ export function OrganicGraphView({
       if (linkForce) {
         linkForce.links(simLinksArray);
       }
+      configureSimulationForces(sim);
       if (!physicsRef.current.paused) {
-        sim.alpha(boardChanged ? 0.85 : 0.35).restart();
+        sim.alpha(boardChanged ? 0.9 : 0.45).restart();
       }
     }
 
     if (boardChanged) {
       requestAnimationFrame(() => fitToView());
     }
-  }, [board.id, topologyKey, flushLivePositions, fitToView]);
+  }, [board.id, topologyKey, configureSimulationForces, flushLivePositions, fitToView]);
 
   // Pan to node when requested (declared AFTER topology sync so newly created nodes exist!)
   useEffect(() => {
@@ -482,6 +743,15 @@ export function OrganicGraphView({
     select(canvas).call(zb.transform, nextTransform);
   }, [focusRequestCounter, focusRequestNodeId]);
 
+  // Explicit re-stabilize trigger (e.g. from sidebar or starring a node)
+  useEffect(() => {
+    if (reheatCounter === 0 || !simRef.current) return;
+    configureSimulationForces(simRef.current);
+    if (!physicsRef.current.paused) {
+      simRef.current.alpha(0.7).restart();
+    }
+  }, [reheatCounter, configureSimulationForces]);
+
   // Apply live physics slider adjustments
   const firstPhysicsSyncRef = useRef(true);
   useEffect(() => {
@@ -492,30 +762,22 @@ export function OrganicGraphView({
       return;
     }
 
-    const linkForce = sim.force("link") as
-      | ReturnType<typeof forceLink<SimNode, SimLink>>
-      | undefined;
-    if (linkForce) linkForce.distance(physics.linkDistance);
-
-    const chargeForce = sim.force("charge") as ReturnType<typeof forceManyBody<SimNode>> | undefined;
-    if (chargeForce) chargeForce.strength(physics.chargeStrength);
-
-    const xForce = sim.force("x") as ReturnType<typeof forceX<SimNode>> | undefined;
-    const yForce = sim.force("y") as ReturnType<typeof forceY<SimNode>> | undefined;
-    if (xForce) xForce.strength(physics.centerStrength);
-    if (yForce) yForce.strength(physics.centerStrength);
+    configureSimulationForces(sim);
 
     if (physics.paused) {
       sim.stop();
       flushLivePositions();
     } else {
-      sim.alpha(0.35).restart();
+      sim.alpha(0.45).restart();
     }
   }, [
     physics.paused,
     physics.chargeStrength,
     physics.linkDistance,
     physics.centerStrength,
+    physics.centralityStrength,
+    physics.collisionPadding,
+    configureSimulationForces,
     flushLivePositions,
   ]);
 
@@ -574,8 +836,11 @@ export function OrganicGraphView({
       let hit: SimNode | null = null;
       let bestDist = Infinity;
       for (const sn of simNodesRef.current.values()) {
+        const idea = rp.nodeMap.get(sn.id);
         const deg = rp.degreeMap.get(sn.id)?.total ?? 0;
-        const r = getNodeRadius(deg) + 6 / Math.max(0.5, transformRef.current.k);
+        const r =
+          getGraphNodeRadius(deg, Boolean(idea?.featured)) +
+          6 / Math.max(0.5, transformRef.current.k);
         const d = Math.hypot(world.x - sn.x, world.y - sn.y);
         if (d <= r && d < bestDist) {
           bestDist = d;
@@ -634,14 +899,12 @@ export function OrganicGraphView({
     const d3Canvas = select(canvas);
     d3Canvas.call(zb);
 
-    // Center initial camera
     const { width, height } = sizeRef.current;
-    d3Canvas.call(zb.transform, zoomIdentity.translate(width / 2, height / 2).scale(0.95));
+    d3Canvas.call(zb.transform, zoomIdentity.translate(width / 2, height / 2).scale(0.9));
     requestAnimationFrame(() => fitToView());
 
     let backgroundDownPos: Point | null = null;
 
-    // Pointer interaction handlers
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       const world = screenToWorld(e.clientX, e.clientY);
@@ -704,7 +967,6 @@ export function OrganicGraphView({
         return;
       }
 
-      // Hover detection
       const hitNode = findNodeAt(world);
       if (hitNode) {
         hoveredNodeRef.current = hitNode.id;
@@ -844,7 +1106,21 @@ export function OrganicGraphView({
       ctx.translate(t.x, t.y);
       ctx.scale(t.k, t.k);
 
-      // Compute active neighborhood for hover dimming (when Focus/Impact mode is off)
+      // Subtle centrality orbital guide rings when featured central node(s) are active
+      if (rp.hasFeatured && physicsRef.current.centralityStrength > 0.1) {
+        ctx.save();
+        ctx.setLineDash([4, 8]);
+        ctx.lineWidth = 1 / Math.max(0.4, t.k);
+        const ringRadii = [rp.linkDistance * 1.25, rp.linkDistance * 2.15];
+        ringRadii.forEach((rad, i) => {
+          ctx.beginPath();
+          ctx.arc(0, 0, rad, 0, Math.PI * 2);
+          ctx.strokeStyle = i === 0 ? "rgba(245, 158, 11, 0.12)" : "rgba(139, 92, 246, 0.08)";
+          ctx.stroke();
+        });
+        ctx.restore();
+      }
+
       const hoveredNodeId = hoveredNodeRef.current;
       const hoveredEdgeId = hoveredEdgeRef.current;
       const hoverNeighbors = new Set<string>();
@@ -864,6 +1140,8 @@ export function OrganicGraphView({
       const isDimming = Boolean(rp.impact) || Boolean(hoveredNodeId);
 
       // 1. Draw Edges
+      const placedEdgeLabelRects: Rect[] = [];
+
       for (const edge of rp.edges) {
         const s = simNodesRef.current.get(edge.source);
         const target = simNodesRef.current.get(edge.target);
@@ -876,7 +1154,7 @@ export function OrganicGraphView({
         const isHoverHighlighted = hoverEdges.has(edge.id);
 
         const highlighted = isSelected || isHovered || isImpacted || isHoverHighlighted;
-        const alpha = isDimming ? (highlighted ? 0.92 : 0.1) : 0.48;
+        const alpha = isDimming ? (highlighted ? 0.92 : 0.1) : 0.46;
 
         const curve = edgeCurveMapRef.current.get(edge.id) ?? 0;
         const mx = (s.x + target.x) / 2;
@@ -888,7 +1166,6 @@ export function OrganicGraphView({
         const cx = mx - (dy / safeLen) * curve;
         const cy = my + (dx / safeLen) * curve;
 
-        // Edge stroke
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(s.x, s.y);
@@ -911,10 +1188,10 @@ export function OrganicGraphView({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Directional arrowhead stopped nicely at target node's border
         if (rel.directed && len > 2) {
+          const targetNode = rp.nodeMap.get(edge.target);
           const targetDeg = rp.degreeMap.get(edge.target)?.total ?? 0;
-          const targetRadius = getNodeRadius(targetDeg) + 4;
+          const targetRadius = getGraphNodeRadius(targetDeg, Boolean(targetNode?.featured)) + 5;
           const tEnd = Math.max(0.1, 1 - targetRadius / safeLen);
           const tip = getQuadraticPoint(s.x, s.y, cx, cy, target.x, target.y, tEnd);
           const before = getQuadraticPoint(
@@ -944,7 +1221,6 @@ export function OrganicGraphView({
           ctx.fill();
         }
 
-        // Edge label pill
         const shouldShowEdgeLabel =
           isSelected ||
           isHovered ||
@@ -961,19 +1237,31 @@ export function OrganicGraphView({
           const padX = 6;
           const pillW = textWidth + padX * 2;
           const pillH = 16;
+          const rect: Rect = {
+            x1: mid.x - pillW / 2 - 2,
+            y1: mid.y - pillH / 2 - 2,
+            x2: mid.x + pillW / 2 + 2,
+            y2: mid.y + pillH / 2 + 2,
+          };
 
-          ctx.fillStyle = "rgba(11, 13, 20, 0.9)";
-          ctx.strokeStyle = hexToRgba(rel.color, highlighted ? 0.85 : 0.45);
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.roundRect(mid.x - pillW / 2, mid.y - pillH / 2, pillW, pillH, 999);
-          ctx.fill();
-          ctx.stroke();
+          const mustDraw = isSelected || isHovered || rp.showEdgeLabels === "always";
+          const collides = !mustDraw && placedEdgeLabelRects.some((r) => rectsOverlap(r, rect));
 
-          ctx.fillStyle = highlighted ? "#f8fafc" : "#cbd5e1";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(rel.label, mid.x, mid.y + 0.5);
+          if (!collides) {
+            placedEdgeLabelRects.push(rect);
+            ctx.fillStyle = "rgba(11, 13, 20, 0.9)";
+            ctx.strokeStyle = hexToRgba(rel.color, highlighted ? 0.85 : 0.45);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(mid.x - pillW / 2, mid.y - pillH / 2, pillW, pillH, 999);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = highlighted ? "#f8fafc" : "#cbd5e1";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(rel.label, mid.x, mid.y + 0.5);
+          }
         }
 
         ctx.restore();
@@ -1017,13 +1305,34 @@ export function OrganicGraphView({
         }
       }
 
-      // 3. Draw Nodes
-      for (const node of rp.nodes) {
+      // 3. Draw Nodes (regular first, featured/selected/hovered last for crisp z-order)
+      const orderedNodes = rp.nodes.toSorted((a, b) => {
+        const score = (n: IdeaNode) =>
+          (rp.selectedNodeId === n.id ? 40 : 0) +
+          (hoveredNodeId === n.id ? 30 : 0) +
+          (n.featured ? 20 : 0) +
+          (rp.degreeMap.get(n.id)?.total ?? 0) * 0.1;
+        return score(a) - score(b);
+      });
+
+      const labelDrawQueue: Array<{
+        node: IdeaNode;
+        sn: SimNode;
+        r: number;
+        priority: number;
+        alpha: number;
+        isSelected: boolean;
+        isHovered: boolean;
+        forceShow: boolean;
+      }> = [];
+
+      for (const node of orderedNodes) {
         const sn = simNodesRef.current.get(node.id);
         if (!sn) continue;
 
         const deg = rp.degreeMap.get(node.id)?.total ?? 0;
-        const r = getNodeRadius(deg);
+        const isFeatured = Boolean(node.featured);
+        const r = getGraphNodeRadius(deg, isFeatured);
         const baseColor = resolveNodeColor(node, rp.tagMap);
 
         const isSelected = rp.selectedNodeId === node.id;
@@ -1046,20 +1355,32 @@ export function OrganicGraphView({
         ctx.save();
         ctx.globalAlpha = alpha;
 
-        if (isSelected || isHovered || isConnectTarget || impactDist === 0) {
-          const pulse = impactDist === 0 ? 4 + Math.sin(time * 0.005) * 2.5 : 5;
-          const grad = ctx.createRadialGradient(sn.x, sn.y, r * 0.7, sn.x, sn.y, r + pulse + 9);
-          grad.addColorStop(0, hexToRgba(baseColor, 0.45));
-          grad.addColorStop(1, hexToRgba(baseColor, 0));
+        // Ambient glow halo (featured central nodes get warm golden-violet glow)
+        if (isFeatured || isSelected || isHovered || isConnectTarget || impactDist === 0) {
+          const pulse =
+            impactDist === 0 || isFeatured ? 5 + Math.sin(time * 0.004) * 2.2 : 5;
+          const haloColor = isFeatured ? "#f59e0b" : baseColor;
+          const grad = ctx.createRadialGradient(sn.x, sn.y, r * 0.65, sn.x, sn.y, r + pulse + 13);
+          grad.addColorStop(0, hexToRgba(haloColor, isFeatured ? 0.42 : 0.45));
+          grad.addColorStop(1, hexToRgba(haloColor, 0));
           ctx.fillStyle = grad;
           ctx.beginPath();
-          ctx.arc(sn.x, sn.y, r + pulse + 9, 0, Math.PI * 2);
+          ctx.arc(sn.x, sn.y, r + pulse + 13, 0, Math.PI * 2);
           ctx.fill();
+        }
+
+        // Featured outer gold orbital accent ring
+        if (isFeatured) {
+          ctx.beginPath();
+          ctx.arc(sn.x, sn.y, r + 4.5, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.75)";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
         }
 
         if (isInImpact && impactDist > 0) {
           ctx.beginPath();
-          ctx.arc(sn.x, sn.y, r + 4.5, 0, Math.PI * 2);
+          ctx.arc(sn.x, sn.y, r + (isFeatured ? 8 : 4.5), 0, Math.PI * 2);
           ctx.strokeStyle =
             impactDist === 1
               ? "rgba(250, 204, 21, 0.85)"
@@ -1070,25 +1391,36 @@ export function OrganicGraphView({
           ctx.stroke();
         }
 
+        // Main node circle
         ctx.beginPath();
         ctx.arc(sn.x, sn.y, r, 0, Math.PI * 2);
         ctx.fillStyle = baseColor;
         ctx.fill();
 
-        ctx.lineWidth = isSelected || isConnectTarget ? 2.6 : isHovered ? 2 : 1.2;
+        ctx.lineWidth = isSelected || isConnectTarget ? 2.6 : isFeatured ? 2.2 : isHovered ? 2 : 1.2;
         ctx.strokeStyle =
           isSelected || isConnectTarget
             ? "#ffffff"
-            : isHovered
-              ? "rgba(255,255,255,0.85)"
-              : "rgba(15, 23, 42, 0.75)";
+            : isFeatured
+              ? "#fef3c7"
+              : isHovered
+                ? "rgba(255,255,255,0.85)"
+                : "rgba(15, 23, 42, 0.75)";
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(sn.x - r * 0.28, sn.y - r * 0.28, r * 0.26, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
-        ctx.fill();
+        // Inner highlight sheen or subtle star glyph on featured nodes
+        if (isFeatured) {
+          drawStarGlyph(ctx, sn.x, sn.y, Math.min(8.5, r * 0.48), Math.min(3.8, r * 0.22));
+          ctx.fillStyle = "rgba(255, 251, 235, 0.92)";
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(sn.x - r * 0.28, sn.y - r * 0.28, r * 0.26, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+          ctx.fill();
+        }
 
+        // Pin indicator dot
         if (node.pinned) {
           ctx.beginPath();
           ctx.arc(sn.x + r * 0.72, sn.y - r * 0.72, 3.8, 0, Math.PI * 2);
@@ -1099,32 +1431,91 @@ export function OrganicGraphView({
           ctx.stroke();
         }
 
-        const showTitle =
+        ctx.restore();
+
+        const forceShow =
           isSelected ||
           isHovered ||
+          isFeatured ||
           isSearchMatch ||
           isInImpact ||
-          rp.showLabels === "always" ||
-          (rp.showLabels === "auto" && (t.k >= 0.55 || deg >= 3));
+          rp.showLabels === "always";
 
-        if (showTitle) {
-          const fontSize = Math.max(10.5, Math.min(13, 11.5 / Math.sqrt(Math.max(0.6, t.k))));
-          ctx.font = `${isSelected || isHovered ? "600" : "500"} ${fontSize}px 'Segoe UI', system-ui, sans-serif`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "top";
-          const labelY = sn.y + r + 6;
-          const label = node.title.length > 28 ? `${node.title.slice(0, 27)}…` : node.title;
-          const tw = ctx.measureText(label).width;
+        const eligible =
+          forceShow || (rp.showLabels === "auto" && (t.k >= 0.48 || deg >= 3));
 
-          ctx.fillStyle = "rgba(9, 11, 16, 0.76)";
-          ctx.beginPath();
-          ctx.roundRect(sn.x - tw / 2 - 5, labelY - 2, tw + 10, fontSize + 5, 5);
-          ctx.fill();
+        if (eligible) {
+          const priority =
+            (isSelected ? 1000 : 0) +
+            (isHovered ? 800 : 0) +
+            (isFeatured ? 500 : 0) +
+            (isSearchMatch ? 350 : 0) +
+            (isInImpact ? 250 - (impactDist ?? 0) * 30 : 0) +
+            deg * 5;
+          labelDrawQueue.push({
+            node,
+            sn,
+            r,
+            priority,
+            alpha,
+            isSelected,
+            isHovered,
+            forceShow,
+          });
+        }
+      }
 
-          ctx.fillStyle = isSelected || isHovered ? "#ffffff" : "#dde3f0";
-          ctx.fillText(label, sn.x, labelY);
+      // 4. Draw Node Labels in priority order with smart anti-overlap culling in "auto" mode
+      labelDrawQueue.sort((a, b) => b.priority - a.priority);
+      const placedLabelRects: Rect[] = [];
+
+      for (const item of labelDrawQueue) {
+        const { node, sn, r, alpha, isSelected, isHovered, forceShow } = item;
+        const isFeatured = Boolean(node.featured);
+        const baseFont = isFeatured ? 12.2 : 11.4;
+        const fontSize = Math.max(10.5, Math.min(13.5, baseFont / Math.sqrt(Math.max(0.6, t.k))));
+        const labelText = node.title.length > 28 ? `${node.title.slice(0, 27)}…` : node.title;
+        const displayLabel = isFeatured ? `★ ${labelText}` : labelText;
+
+        ctx.font = `${isSelected || isHovered || isFeatured ? "600" : "500"} ${fontSize}px 'Segoe UI', system-ui, sans-serif`;
+        const tw = ctx.measureText(displayLabel).width;
+        const pillW = tw + 12;
+        const pillH = fontSize + 6;
+        const labelY = sn.y + r + (isFeatured ? 9 : 6);
+        const rect: Rect = {
+          x1: sn.x - pillW / 2 - 3,
+          y1: labelY - 3,
+          x2: sn.x + pillW / 2 + 3,
+          y2: labelY + pillH + 3,
+        };
+
+        const mustDraw =
+          isSelected || isHovered || isFeatured || rp.showLabels === "always" || (forceShow && rp.showLabels !== "auto");
+
+        if (!mustDraw && placedLabelRects.some((existing) => rectsOverlap(existing, rect))) {
+          continue;
+        }
+        placedLabelRects.push(rect);
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = isFeatured ? "rgba(22, 18, 36, 0.9)" : "rgba(9, 11, 16, 0.8)";
+        ctx.beginPath();
+        ctx.roundRect(sn.x - pillW / 2, labelY - 2, pillW, pillH, 6);
+        ctx.fill();
+
+        if (isFeatured || isSelected) {
+          ctx.strokeStyle = isSelected
+            ? "rgba(255, 255, 255, 0.45)"
+            : "rgba(251, 191, 36, 0.5)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
         }
 
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = isSelected || isHovered ? "#ffffff" : isFeatured ? "#fef3c7" : "#dde3f0";
+        ctx.fillText(displayLabel, sn.x, labelY + 0.5);
         ctx.restore();
       }
 
@@ -1158,6 +1549,8 @@ export function OrganicGraphView({
     ? board.nodes.find((n) => n.id === impact.originId) ?? null
     : null;
 
+  const featuredCount = visibleNodes.filter((n) => n.featured).length;
+
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#090b10]">
       <canvas
@@ -1166,27 +1559,40 @@ export function OrganicGraphView({
         style={{ cursor: cursorStyle }}
       />
 
-      {/* Active Focus Banner */}
-      {impact && impactOrigin ? (
-        <div className="pointer-events-auto absolute top-4 left-4 z-20 flex items-center gap-2 rounded-xl border border-violet-400/35 bg-[#121626]/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
-          <Compass className="h-3.5 w-3.5 text-violet-400" />
-          <span className="text-slate-300">
-            Foco: <strong className="text-white">{impactOrigin.title}</strong>
-          </span>
-          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
-            {filters.focusDepth} {filters.focusDepth === 1 ? "salto" : "saltos"} ·{" "}
-            {Math.max(0, impact.distances.size - 1)} alcanzadas
-          </span>
-          <button
-            type="button"
-            onClick={() => updateFilters({ focusMode: false })}
-            title="Salir del Modo Foco"
-            className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ) : null}
+      {/* Top-left floating status badges (Focus Banner + Centrality Indicator) */}
+      <div className="pointer-events-none absolute top-4 left-4 z-20 flex flex-wrap items-center gap-2">
+        {impact && impactOrigin ? (
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-violet-400/35 bg-[#121626]/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
+            <Compass className="h-3.5 w-3.5 text-violet-400" />
+            <span className="text-slate-300">
+              Foco: <strong className="text-white">{impactOrigin.title}</strong>
+            </span>
+            <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+              {filters.focusDepth} {filters.focusDepth === 1 ? "salto" : "saltos"} ·{" "}
+              {Math.max(0, impact.distances.size - 1)} alcanzadas
+            </span>
+            <button
+              type="button"
+              onClick={() => updateFilters({ focusMode: false })}
+              title="Salir del Modo Foco"
+              className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+
+        {featuredCount > 0 ? (
+          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-[#161322]/88 px-2.5 py-1.5 text-[11px] text-amber-200 shadow-lg backdrop-blur">
+            <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+            <span>
+              {featuredCount === 1
+                ? "1 idea central"
+                : `${featuredCount} ideas centrales`}
+            </span>
+          </div>
+        ) : null}
+      </div>
 
       {/* Empty state if filters hide all nodes */}
       {visibleNodes.length === 0 ? (
@@ -1259,6 +1665,18 @@ export function OrganicGraphView({
 
           <button
             type="button"
+            onClick={() => {
+              reheatGraph();
+              showToast("Re-estabilizando física y centralidad");
+            }}
+            title="Re-estabilizar layout y centralidad del grafo"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setConnectMode(!connectMode)}
             title="Arrastrá de un nodo a otro para conectarlos (o usá Shift + arrastrar)"
             className={cn(
@@ -1281,6 +1699,11 @@ export function OrganicGraphView({
           </span>
           <span className="text-white/15">•</span>
           <span>Shift + arrastrar: conectar</span>
+          <span className="text-white/15">•</span>
+          <span className="flex items-center gap-1">
+            <Star className="h-3 w-3 text-amber-400" />
+            S: destacar central
+          </span>
           <span className="text-white/15">•</span>
           <span className="flex items-center gap-1">
             <Pin className="h-3 w-3 text-slate-300" />

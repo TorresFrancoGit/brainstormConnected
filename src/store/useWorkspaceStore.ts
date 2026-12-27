@@ -29,9 +29,11 @@ const HISTORY_COALESCE_MS = 900;
 
 const DEFAULT_PHYSICS: PhysicsSettings = {
   paused: false,
-  chargeStrength: -360,
-  linkDistance: 155,
-  centerStrength: 0.055,
+  chargeStrength: -520,
+  linkDistance: 175,
+  centerStrength: 0.05,
+  centralityStrength: 0.65,
+  collisionPadding: 28,
   showLabels: "auto",
   showEdgeLabels: "auto",
 };
@@ -42,6 +44,7 @@ const DEFAULT_FILTERS: FilterState = {
   relationTypeIds: [],
   onlyOrphans: false,
   onlyPinned: false,
+  onlyFeatured: false,
   focusMode: false,
   focusDepth: 1,
   impactDirection: "both",
@@ -52,6 +55,7 @@ interface AddNodeInput {
   notes?: string;
   tagIds?: string[];
   status?: NodeStatus;
+  featured?: boolean;
   canvasPos?: Point;
   graphPos?: Point;
   pinned?: boolean;
@@ -80,6 +84,8 @@ interface WorkspaceState {
   focusRequestNodeId: string | null;
   titleFocusCounter: number;
   titleFocusNodeId: string | null;
+  reheatCounter: number;
+  compactCards: boolean;
 
   // Lifecycle
   hydrate: () => Promise<void>;
@@ -102,6 +108,8 @@ interface WorkspaceState {
   setDefaultRelationType: (relationTypeId: string) => void;
   setConnectMode: (enabled: boolean) => void;
   updatePhysics: (partial: Partial<PhysicsSettings>) => void;
+  reheatGraph: () => void;
+  setCompactCards: (compact: boolean) => void;
   updateFilters: (partial: Partial<FilterState>) => void;
   resetFilters: () => void;
 
@@ -109,11 +117,14 @@ interface WorkspaceState {
   addNode: (input: AddNodeInput) => IdeaNode;
   updateNode: (
     nodeId: string,
-    patch: Partial<Pick<IdeaNode, "title" | "notes" | "tagIds" | "status" | "color" | "pinned">>,
+    patch: Partial<
+      Pick<IdeaNode, "title" | "notes" | "tagIds" | "status" | "color" | "pinned" | "featured">
+    >,
     coalesceKey?: string
   ) => void;
   deleteNode: (nodeId: string) => void;
   togglePinNode: (nodeId: string) => void;
+  toggleFeaturedNode: (nodeId: string) => void;
   setAllNodesPinned: (pinned: boolean) => void;
   updateNodeCanvasPosition: (nodeId: string, pos: Point, recordHistory?: boolean) => void;
   updateNodeGraphPosition: (nodeId: string, pos: Point, pinned?: boolean) => void;
@@ -252,6 +263,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   focusRequestNodeId: null,
   titleFocusCounter: 0,
   titleFocusNodeId: null,
+  reheatCounter: 0,
+  compactCards: false,
 
   hydrate: async () => {
     if (get().hydrated) return;
@@ -456,6 +469,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   updatePhysics: (partial) =>
     set((state) => ({ physics: { ...state.physics, ...partial } })),
 
+  reheatGraph: () =>
+    set((state) => ({
+      physics: { ...state.physics, paused: false },
+      reheatCounter: state.reheatCounter + 1,
+    })),
+
+  setCompactCards: (compactCards) => set({ compactCards }),
+
   updateFilters: (partial) =>
     set((state) => ({ filters: { ...state.filters, ...partial } })),
 
@@ -477,6 +498,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       notes: input.notes ?? "",
       tagIds: input.tagIds ?? [],
       status: input.status ?? "idea",
+      featured: input.featured ?? false,
       canvasPos: input.canvasPos ?? defaultPos,
       graphPos: input.graphPos ?? defaultPos,
       pinned: input.pinned ?? false,
@@ -576,6 +598,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }),
         false
       )
+    );
+  },
+
+  toggleFeaturedNode: (nodeId) => {
+    const board = getActiveBoard(get());
+    const target = board.nodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    const nextFeatured = !target.featured;
+    set((state) => ({
+      ...replaceActiveBoard(state, (b) => ({
+        ...b,
+        nodes: b.nodes.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                featured: nextFeatured,
+                // If featuring a node that was pinned far away, unpin it so it glides cleanly to the center
+                pinned: nextFeatured ? false : n.pinned,
+              }
+            : n
+        ),
+      })),
+      reheatCounter: state.reheatCounter + 1,
+    }));
+    get().showToast(
+      nextFeatured
+        ? `"${target.title}" destacada en el centro del grafo`
+        : `"${target.title}" quitada de nodos centrales`
     );
   },
 

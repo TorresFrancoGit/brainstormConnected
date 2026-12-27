@@ -7,10 +7,12 @@ import {
   Filter,
   Pin,
   PinOff,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings2,
   Sliders,
+  Star,
   X,
 } from "lucide-react";
 import type { Board, ImpactAnalysis, ImpactDirection } from "@/types/graph";
@@ -41,6 +43,7 @@ export function LeftSidebar({
   const updateFilters = useWorkspaceStore((s) => s.updateFilters);
   const resetFilters = useWorkspaceStore((s) => s.resetFilters);
   const updatePhysics = useWorkspaceStore((s) => s.updatePhysics);
+  const reheatGraph = useWorkspaceStore((s) => s.reheatGraph);
   const setAllNodesPinned = useWorkspaceStore((s) => s.setAllNodesPinned);
   const syncGraphToCanvas = useWorkspaceStore((s) => s.syncGraphToCanvas);
 
@@ -48,12 +51,14 @@ export function LeftSidebar({
     const deg = buildDegreeMap(board.nodes, board.edges);
     let orphans = 0;
     let pinned = 0;
+    let featured = 0;
     const tagCounts = new Map<string, number>();
     const relCounts = new Map<string, number>();
 
     for (const node of board.nodes) {
       if ((deg.get(node.id)?.total ?? 0) === 0) orphans += 1;
       if (node.pinned) pinned += 1;
+      if (node.featured) featured += 1;
       for (const tid of node.tagIds) {
         tagCounts.set(tid, (tagCounts.get(tid) ?? 0) + 1);
       }
@@ -61,7 +66,7 @@ export function LeftSidebar({
     for (const edge of board.edges) {
       relCounts.set(edge.relationTypeId, (relCounts.get(edge.relationTypeId) ?? 0) + 1);
     }
-    return { orphans, pinned, tagCounts, relCounts };
+    return { orphans, pinned, featured, tagCounts, relCounts };
   }, [board.nodes, board.edges]);
 
   const selectedNode = useMemo(
@@ -75,6 +80,7 @@ export function LeftSidebar({
     filters.relationTypeIds.length > 0 ||
     filters.onlyOrphans ||
     filters.onlyPinned ||
+    filters.onlyFeatured ||
     filters.focusMode;
 
   const toggleTagFilter = (tagId: string) => {
@@ -241,6 +247,19 @@ export function LeftSidebar({
           <div className="mt-2 flex flex-wrap gap-1.5">
             <button
               type="button"
+              onClick={() => updateFilters({ onlyFeatured: !filters.onlyFeatured })}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition",
+                filters.onlyFeatured
+                  ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+                  : "border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200"
+              )}
+            >
+              <Star className="h-3 w-3" />
+              Centrales ({stats.featured})
+            </button>
+            <button
+              type="button"
               onClick={() => updateFilters({ onlyOrphans: !filters.onlyOrphans })}
               className={cn(
                 "rounded-lg border px-2 py-1 text-[11px] font-medium transition",
@@ -378,13 +397,51 @@ export function LeftSidebar({
             <div className="mt-3 space-y-3">
               <div>
                 <div className="flex justify-between text-[11px] text-slate-400">
+                  <span>Centralidad radial</span>
+                  <span className="font-mono text-amber-300">
+                    {Math.round(physics.centralityStrength * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(physics.centralityStrength * 100)}
+                  onChange={(e) =>
+                    updatePhysics({ centralityStrength: Number(e.target.value) / 100 })
+                  }
+                  className="mt-1 h-1.5 w-full accent-amber-400"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] text-slate-400">
+                  <span>Espaciado anti-colapso</span>
+                  <span className="font-mono text-slate-300">{physics.collisionPadding}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={12}
+                  max={64}
+                  step={2}
+                  value={physics.collisionPadding}
+                  onChange={(e) =>
+                    updatePhysics({ collisionPadding: Number(e.target.value) })
+                  }
+                  className="mt-1 h-1.5 w-full accent-violet-500"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] text-slate-400">
                   <span>Repulsión</span>
                   <span className="font-mono text-slate-300">{Math.abs(physics.chargeStrength)}</span>
                 </div>
                 <input
                   type="range"
-                  min={100}
-                  max={850}
+                  min={140}
+                  max={950}
                   step={10}
                   value={Math.abs(physics.chargeStrength)}
                   onChange={(e) =>
@@ -401,8 +458,8 @@ export function LeftSidebar({
                 </div>
                 <input
                   type="range"
-                  min={70}
-                  max={280}
+                  min={90}
+                  max={300}
                   step={5}
                   value={physics.linkDistance}
                   onChange={(e) =>
@@ -484,6 +541,15 @@ export function LeftSidebar({
                   Liberar
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={reheatGraph}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 py-1.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Re-estabilizar centralidad
+              </button>
 
               <button
                 type="button"

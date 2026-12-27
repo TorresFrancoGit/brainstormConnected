@@ -33,6 +33,7 @@ export interface IdeaNode {
   tagIds: string[];
   status?: NodeStatus;
   color?: string;
+  featured?: boolean;
   canvasPos: Point;
   graphPos?: Point;
   pinned?: boolean;
@@ -74,6 +75,8 @@ export interface PhysicsSettings {
   chargeStrength: number;
   linkDistance: number;
   centerStrength: number;
+  centralityStrength: number;
+  collisionPadding: number;
   showLabels: "auto" | "always" | "hover";
   showEdgeLabels: "auto" | "always" | "hover";
 }
@@ -84,6 +87,7 @@ export interface FilterState {
   relationTypeIds: string[];
   onlyOrphans: boolean;
   onlyPinned: boolean;
+  onlyFeatured: boolean;
   focusMode: boolean;
   focusDepth: 1 | 2 | 3;
   impactDirection: ImpactDirection;

@@ -19,6 +19,7 @@ export interface RelationEdgeData extends Record<string, unknown> {
   dimmed: boolean;
   impacted: boolean;
   hasNote: boolean;
+  parallelOffset?: number;
 }
 
 export type RelationFlowEdge = Edge<RelationEdgeData, "relationEdge">;
@@ -35,14 +36,34 @@ function RelationEdgeComponent({
   selected,
   data,
 }: EdgeProps<RelationFlowEdge>) {
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-  });
+  const offset = data?.parallelOffset ?? 0;
+
+  let edgePath: string;
+  let labelX: number;
+  let labelY: number;
+
+  if (offset !== 0) {
+    // Smooth quadratic offset curve so parallel edges between the same two cards never overlap
+    const mx = (sourceX + targetX) / 2;
+    const my = (sourceY + targetY) / 2;
+    const dx = targetX - sourceX;
+    const dy = targetY - sourceY;
+    const len = Math.hypot(dx, dy) || 1;
+    const cx = mx - (dy / len) * offset;
+    const cy = my + (dx / len) * offset;
+    edgePath = `M ${sourceX} ${sourceY} Q ${cx} ${cy} ${targetX} ${targetY}`;
+    labelX = 0.25 * sourceX + 0.5 * cx + 0.25 * targetX;
+    labelY = 0.25 * sourceY + 0.5 * cy + 0.25 * targetY;
+  } else {
+    [edgePath, labelX, labelY] = getBezierPath({
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+    });
+  }
 
   const color = data?.color ?? "#818cf8";
   const lineStyle = data?.lineStyle ?? "solid";

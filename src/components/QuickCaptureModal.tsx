@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Plus, Search, Sparkles, X } from "lucide-react";
+import { ArrowRight, Plus, Search, Sparkles, Star, X } from "lucide-react";
 import type { Board } from "@/types/graph";
 import { resolveNodeColor } from "@/lib/graph-utils";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
@@ -25,6 +25,7 @@ export function QuickCaptureModal({
   const [tab, setTab] = useState<"capture" | "jump">(initialTab);
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const [featured, setFeatured] = useState(false);
   const [tagId, setTagId] = useState<string>("");
   const [connectToId, setConnectToId] = useState<string>("");
   const [relationTypeId, setRelationTypeId] = useState<string>(
@@ -44,6 +45,7 @@ export function QuickCaptureModal({
       setTab(initialTab);
       setTitle("");
       setNotes("");
+      setFeatured(false);
       setTagId("");
       setConnectToId(selectedNodeId ?? "");
       setRelationTypeId(defaultRelationTypeId || board.relationTypes[0]?.id || "rel_related");
@@ -76,6 +78,7 @@ export function QuickCaptureModal({
     const created = addNode({
       title: title.trim(),
       notes: notes.trim(),
+      featured,
       tagIds: tagId ? [tagId] : [],
       connectFromId: connectToId || undefined,
       relationTypeId,
@@ -231,22 +234,35 @@ export function QuickCaptureModal({
               </div>
             ) : null}
 
-            <div className="flex items-center justify-end gap-2 border-t border-white/[0.08] pt-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={!title.trim()}
-                className="flex items-center gap-1.5 rounded-lg bg-violet-500 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-400 disabled:opacity-40"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Agregar al mapa
-              </button>
+            <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-3">
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-amber-200/90">
+                <input
+                  type="checkbox"
+                  checked={featured}
+                  onChange={(e) => setFeatured(e.target.checked)}
+                  className="accent-amber-400"
+                />
+                <Star className="h-3.5 w-3.5 text-amber-400" />
+                <span>Destacar en el centro</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!title.trim()}
+                  className="flex items-center gap-1.5 rounded-lg bg-violet-500 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-400 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Agregar al mapa
+                </button>
+              </div>
             </div>
           </form>
         ) : (
@@ -304,6 +320,9 @@ export function QuickCaptureModal({
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
+                          {n.featured ? (
+                            <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
+                          ) : null}
                           <p className="truncate text-xs font-semibold text-slate-100">{n.title}</p>
                           {isHidden ? (
                             <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] text-amber-300">
