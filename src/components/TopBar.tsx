@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -130,8 +129,18 @@ export function TopBar({
         </button>
 
         <div className="hidden items-center gap-2 pr-1 sm:flex">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-indigo-600 shadow-md shadow-violet-500/25">
-            <Sparkles className="h-3.5 w-3.5 text-white" />
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-violet-400/40 bg-[#141229] shadow-md shadow-violet-500/20">
+            <svg viewBox="0 0 32 32" className="h-5 w-5" fill="none" aria-hidden="true">
+              <line x1="16" y1="16" x2="8" y2="9" stroke="#22d3ee" strokeWidth="2" strokeLinecap="round" />
+              <line x1="16" y1="16" x2="24" y2="9.5" stroke="#f59e0b" strokeWidth="2" strokeLinecap="round" />
+              <line x1="16" y1="16" x2="23" y2="23.5" stroke="#10b981" strokeWidth="2" strokeLinecap="round" />
+              <line x1="16" y1="16" x2="8.5" y2="23" stroke="#a78bfa" strokeWidth="1.8" strokeLinecap="round" />
+              <circle cx="8" cy="9" r="2.7" fill="#22d3ee" />
+              <circle cx="24" cy="9.5" r="2.7" fill="#f59e0b" />
+              <circle cx="23" cy="23.5" r="2.7" fill="#10b981" />
+              <circle cx="8.5" cy="23" r="2.2" fill="#c084fc" />
+              <circle cx="16" cy="16" r="4.2" fill="#8b5cf6" stroke="#ffffff" strokeWidth="1.4" />
+            </svg>
           </div>
           <span className="hidden text-xs font-bold tracking-tight text-slate-200 xl:inline">
             Brainstorm<span className="text-violet-400">Connected</span>
