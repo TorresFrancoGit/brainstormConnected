@@ -15,7 +15,7 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
 } from "@xyflow/react";
-import { ArrowRightLeft, LayoutGrid, Plus } from "lucide-react";
+import { ArrowRightLeft, Compass, LayoutGrid, Plus, RotateCcw, X } from "lucide-react";
 import type {
   Board,
   IdeaEdge,
@@ -56,6 +56,7 @@ function StructuredCanvasInner({
 
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
+  const filters = useWorkspaceStore((s) => s.filters);
   const focusRequestCounter = useWorkspaceStore((s) => s.focusRequestCounter);
   const focusRequestNodeId = useWorkspaceStore((s) => s.focusRequestNodeId);
 
@@ -67,6 +68,8 @@ function StructuredCanvasInner({
   const updateNodeCanvasPosition = useWorkspaceStore((s) => s.updateNodeCanvasPosition);
   const syncGraphToCanvas = useWorkspaceStore((s) => s.syncGraphToCanvas);
   const autoArrangeCanvas = useWorkspaceStore((s) => s.autoArrangeCanvas);
+  const updateFilters = useWorkspaceStore((s) => s.updateFilters);
+  const resetFilters = useWorkspaceStore((s) => s.resetFilters);
   const showToast = useWorkspaceStore((s) => s.showToast);
 
   const tagMap = useMemo(() => {
@@ -125,16 +128,40 @@ function StructuredCanvasInner({
     }
   }, [computedFlowNodes]);
 
+  const rfNodePosMap = useMemo(() => {
+    const map = new Map<string, { x: number; y: number }>();
+    for (const n of rfNodes) map.set(n.id, n.position);
+    return map;
+  }, [rfNodes]);
+
   const rfEdges = useMemo<RelationFlowEdge[]>(() => {
     return visibleEdges.map((edge) => {
       const rel = resolveEdgeRelation(edge, relationMap);
       const impacted = impact ? impact.edgeIds.has(edge.id) : false;
       const dimmed = Boolean(impact) && !impacted;
 
+      const sPos = rfNodePosMap.get(edge.source);
+      const tPos = rfNodePosMap.get(edge.target);
+      let sourceHandle = "right";
+      let targetHandle = "left";
+      if (sPos && tPos) {
+        const dx = tPos.x - sPos.x;
+        const dy = tPos.y - sPos.y;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          sourceHandle = dx >= 0 ? "right" : "left";
+          targetHandle = dx >= 0 ? "left" : "right";
+        } else {
+          sourceHandle = dy >= 0 ? "bottom" : "top";
+          targetHandle = dy >= 0 ? "top" : "bottom";
+        }
+      }
+
       return {
         id: edge.id,
         source: edge.source,
         target: edge.target,
+        sourceHandle,
+        targetHandle,
         type: "relationEdge",
         selected: selectedEdgeId === edge.id,
         markerEnd: rel.directed
@@ -155,7 +182,7 @@ function StructuredCanvasInner({
         },
       };
     });
-  }, [visibleEdges, relationMap, selectedEdgeId, impact]);
+  }, [visibleEdges, relationMap, selectedEdgeId, impact, rfNodePosMap]);
 
   // Fit view when board switches
   const prevBoardIdRef = useRef(board.id);
@@ -209,7 +236,14 @@ function StructuredCanvasInner({
   const onPaneDoubleClick = useCallback(
     (event: React.MouseEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!target || !target.classList.contains("react-flow__pane")) return;
+      if (!target) return;
+      if (
+        target.closest(
+          ".react-flow__node, .react-flow__edge, .react-flow__controls, .react-flow__minimap, button, input, select, textarea"
+        )
+      ) {
+        return;
+      }
       const flowPos = screenToFlowPosition({
         x: event.clientX,
         y: event.clientY,
@@ -218,11 +252,16 @@ function StructuredCanvasInner({
         title: "Nueva idea",
         canvasPos: { x: Math.round(flowPos.x - 124), y: Math.round(flowPos.y - 50) },
         graphPos: { x: Math.round(flowPos.x * 0.55), y: Math.round(flowPos.y * 0.55) },
+        autoFocusTitle: true,
       });
       showToast(`Creada "${created.title}"`);
     },
     [addNode, screenToFlowPosition, showToast]
   );
+
+  const impactOrigin = impact
+    ? board.nodes.find((n) => n.id === impact.originId) ?? null
+    : null;
 
   return (
     <div
@@ -269,13 +308,59 @@ function StructuredCanvasInner({
         />
       </ReactFlow>
 
-      {/* Canvas Quick Actions Pill (top-center inside viewport) */}
-      <div className="pointer-events-none absolute bottom-4 left-16 flex flex-wrap items-center gap-2">
+      {/* Active Focus Banner */}
+      {impact && impactOrigin ? (
+        <div className="pointer-events-auto absolute top-4 left-4 z-20 flex items-center gap-2 rounded-xl border border-violet-400/35 bg-[#121626]/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
+          <Compass className="h-3.5 w-3.5 text-violet-400" />
+          <span className="text-slate-300">
+            Foco: <strong className="text-white">{impactOrigin.title}</strong>
+          </span>
+          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+            {filters.focusDepth} {filters.focusDepth === 1 ? "salto" : "saltos"} ·{" "}
+            {Math.max(0, impact.distances.size - 1)} alcanzadas
+          </span>
+          <button
+            type="button"
+            onClick={() => updateFilters({ focusMode: false })}
+            title="Salir del Modo Foco"
+            className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Empty state if filters hide all cards */}
+      {visibleNodes.length === 0 ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <div className="pointer-events-auto rounded-2xl border border-white/10 bg-[#11141d]/95 px-6 py-5 text-center shadow-2xl backdrop-blur">
+            <p className="text-sm font-medium text-slate-200">
+              No hay tarjetas visibles con los filtros actuales
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              Limpiá los filtros o hacé doble clic para crear una nueva idea.
+            </p>
+            {board.nodes.length > 0 ? (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-400"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Limpiar filtros
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Canvas Quick Actions Pill */}
+      <div className="pointer-events-none absolute bottom-4 left-16 z-20 flex flex-wrap items-center gap-2">
         <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-white/10 bg-[#11141d]/92 p-1.5 shadow-xl backdrop-blur">
           <button
             type="button"
             onClick={() => {
-              const created = addNode({ title: "Nueva idea" });
+              const created = addNode({ title: "Nueva idea", autoFocusTitle: true });
               showToast(`Creada "${created.title}"`);
             }}
             className="flex h-8 items-center gap-1.5 rounded-lg bg-violet-500/20 px-2.5 text-xs font-medium text-violet-200 transition hover:bg-violet-500/30"

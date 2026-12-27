@@ -1,4 +1,5 @@
-import type { Board, WorkspaceDocument } from "@/types/graph";
+import type { Board, IdeaEdge, IdeaNode, WorkspaceDocument } from "@/types/graph";
+import { DEFAULT_RELATION_TYPES } from "./seed-data";
 
 const DB_NAME = "brainstorm-connected-db";
 const STORE_NAME = "workspace";
@@ -26,6 +27,118 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+function isFinitePoint(val: unknown): val is { x: number; y: number } {
+  if (!val || typeof val !== "object") return false;
+  const p = val as { x?: unknown; y?: unknown };
+  return (
+    typeof p.x === "number" &&
+    Number.isFinite(p.x) &&
+    typeof p.y === "number" &&
+    Number.isFinite(p.y)
+  );
+}
+
+/**
+ * Sanitizes an imported or loaded board so malformed / partial JSON never crashes rendering.
+ */
+export function sanitizeBoard(raw: Board): Board {
+  const now = new Date().toISOString();
+
+  const relationTypes =
+    Array.isArray(raw.relationTypes) && raw.relationTypes.length > 0
+      ? raw.relationTypes.filter(
+          (r) => r && typeof r.id === "string" && typeof r.label === "string"
+        )
+      : structuredClone(DEFAULT_RELATION_TYPES);
+
+  const safeRelationTypes =
+    relationTypes.length > 0 ? relationTypes : structuredClone(DEFAULT_RELATION_TYPES);
+  const validRelIds = new Set(safeRelationTypes.map((r) => r.id));
+  const fallbackRelId = safeRelationTypes[0].id;
+
+  const tags = Array.isArray(raw.tags)
+    ? raw.tags.filter((t) => t && typeof t.id === "string" && typeof t.name === "string")
+    : [];
+  const validTagIds = new Set(tags.map((t) => t.id));
+
+  const seenNodeIds = new Set<string>();
+  const nodes: IdeaNode[] = [];
+  if (Array.isArray(raw.nodes)) {
+    raw.nodes.forEach((n, index) => {
+      if (!n || typeof n.id !== "string" || seenNodeIds.has(n.id)) return;
+      seenNodeIds.add(n.id);
+      const fallbackPos = {
+        x: (index % 5) * 280 - 560,
+        y: Math.floor(index / 5) * 200 - 200,
+      };
+      const canvasPos = isFinitePoint(n.canvasPos) ? n.canvasPos : fallbackPos;
+      const graphPos = isFinitePoint(n.graphPos)
+        ? n.graphPos
+        : { x: Math.round(canvasPos.x * 0.55), y: Math.round(canvasPos.y * 0.55) };
+
+      nodes.push({
+        id: n.id,
+        title: typeof n.title === "string" && n.title.trim() ? n.title : "Idea sin título",
+        notes: typeof n.notes === "string" ? n.notes : "",
+        tagIds: Array.isArray(n.tagIds) ? n.tagIds.filter((id) => validTagIds.has(id)) : [],
+        status:
+          n.status === "idea" ||
+          n.status === "active" ||
+          n.status === "review" ||
+          n.status === "blocked"
+            ? n.status
+            : "idea",
+        color: typeof n.color === "string" ? n.color : undefined,
+        canvasPos,
+        graphPos,
+        pinned: Boolean(n.pinned),
+        createdAt: typeof n.createdAt === "string" ? n.createdAt : now,
+        updatedAt: typeof n.updatedAt === "string" ? n.updatedAt : now,
+      });
+    });
+  }
+
+  const seenEdgeIds = new Set<string>();
+  const edges: IdeaEdge[] = [];
+  if (Array.isArray(raw.edges)) {
+    for (const e of raw.edges) {
+      if (
+        !e ||
+        typeof e.id !== "string" ||
+        seenEdgeIds.has(e.id) ||
+        !seenNodeIds.has(e.source) ||
+        !seenNodeIds.has(e.target) ||
+        e.source === e.target
+      ) {
+        continue;
+      }
+      seenEdgeIds.add(e.id);
+      edges.push({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        relationTypeId: validRelIds.has(e.relationTypeId) ? e.relationTypeId : fallbackRelId,
+        label: typeof e.label === "string" ? e.label : undefined,
+        note: typeof e.note === "string" ? e.note : "",
+        directed: typeof e.directed === "boolean" ? e.directed : undefined,
+        createdAt: typeof e.createdAt === "string" ? e.createdAt : now,
+      });
+    }
+  }
+
+  return {
+    id: typeof raw.id === "string" && raw.id.trim() ? raw.id : `board_${Date.now()}`,
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Tablero sin nombre",
+    description: typeof raw.description === "string" ? raw.description : "",
+    nodes,
+    edges,
+    tags,
+    relationTypes: safeRelationTypes,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,
+  };
 }
 
 function isValidWorkspaceDocument(data: unknown): data is WorkspaceDocument {
@@ -67,7 +180,10 @@ class LocalWorkspaceRepository implements WorkspaceRepository {
         });
         db.close();
         if (isValidWorkspaceDocument(result)) {
-          return result;
+          return {
+            ...result,
+            boards: result.boards.map((b) => sanitizeBoard(b)),
+          };
         }
       } catch {
         // Fallback to localStorage below
@@ -78,7 +194,11 @@ class LocalWorkspaceRepository implements WorkspaceRepository {
       const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
       if (!raw) return null;
       const parsed: unknown = JSON.parse(raw);
-      return isValidWorkspaceDocument(parsed) ? parsed : null;
+      if (!isValidWorkspaceDocument(parsed)) return null;
+      return {
+        ...parsed,
+        boards: parsed.boards.map((b) => sanitizeBoard(b)),
+      };
     } catch {
       return null;
     }
@@ -144,10 +264,10 @@ export function parseImportedBoardJson(raw: string): Board | null {
     if (!parsed || typeof parsed !== "object") return null;
 
     if ("board" in parsed && isValidBoard((parsed as { board: unknown }).board)) {
-      return (parsed as { board: Board }).board;
+      return sanitizeBoard((parsed as { board: Board }).board);
     }
     if (isValidBoard(parsed)) {
-      return parsed;
+      return sanitizeBoard(parsed);
     }
     return null;
   } catch {

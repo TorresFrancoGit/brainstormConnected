@@ -11,6 +11,7 @@ interface QuickCaptureModalProps {
   open: boolean;
   initialTab: "capture" | "jump";
   board: Board;
+  visibleNodeIds: Set<string>;
   onClose: () => void;
 }
 
@@ -18,6 +19,7 @@ export function QuickCaptureModal({
   open,
   initialTab,
   board,
+  visibleNodeIds,
   onClose,
 }: QuickCaptureModalProps) {
   const [tab, setTab] = useState<"capture" | "jump">(initialTab);
@@ -29,6 +31,7 @@ export function QuickCaptureModal({
     board.relationTypes[0]?.id ?? "rel_related"
   );
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const defaultRelationTypeId = useWorkspaceStore((s) => s.defaultRelationTypeId);
@@ -45,6 +48,7 @@ export function QuickCaptureModal({
       setConnectToId(selectedNodeId ?? "");
       setRelationTypeId(defaultRelationTypeId || board.relationTypes[0]?.id || "rel_related");
       setQuery("");
+      setActiveIndex(0);
     }
   }, [open, initialTab, selectedNodeId, defaultRelationTypeId, board.relationTypes]);
 
@@ -52,13 +56,17 @@ export function QuickCaptureModal({
 
   const filteredNodes = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return board.nodes.slice(0, 10);
+    if (!q) return board.nodes.slice(0, 12);
     return board.nodes
       .filter(
         (n) => n.title.toLowerCase().includes(q) || n.notes.toLowerCase().includes(q)
       )
-      .slice(0, 12);
+      .slice(0, 14);
   }, [board.nodes, query]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, tab]);
 
   if (!open) return null;
 
@@ -72,10 +80,15 @@ export function QuickCaptureModal({
       connectFromId: connectToId || undefined,
       relationTypeId,
     });
-    selectNode(created.id, true);
+    selectNode(created.id, true, true);
     showToast(
       connectToId ? `Creada y conectada "${created.title}"` : `Creada "${created.title}"`
     );
+    onClose();
+  };
+
+  const handleJump = (nodeId: string) => {
+    selectNode(nodeId, true, true);
     onClose();
   };
 
@@ -246,42 +259,67 @@ export function QuickCaptureModal({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && filteredNodes[0]) {
-                    selectNode(filteredNodes[0].id, true);
-                    onClose();
+                  if (e.key === "ArrowDown" && filteredNodes.length > 0) {
+                    e.preventDefault();
+                    setActiveIndex((i) => (i + 1) % filteredNodes.length);
+                  } else if (e.key === "ArrowUp" && filteredNodes.length > 0) {
+                    e.preventDefault();
+                    setActiveIndex((i) => (i - 1 + filteredNodes.length) % filteredNodes.length);
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const chosen = filteredNodes[activeIndex] ?? filteredNodes[0];
+                    if (chosen) {
+                      handleJump(chosen.id);
+                    } else if (query.trim()) {
+                      const created = addNode({ title: query.trim() });
+                      handleJump(created.id);
+                    }
                   }
                 }}
-                placeholder="Buscar idea por título o nota…"
+                placeholder="Buscar idea por título o nota… (↑ ↓ Enter)"
                 className="w-full rounded-xl border border-white/12 bg-[#090b10] py-2 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
               />
             </div>
 
             <div className="mt-2.5 max-h-72 space-y-1 overflow-y-auto">
-              {filteredNodes.map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  onClick={() => {
-                    selectNode(n.id, true);
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition hover:bg-white/[0.06]"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: resolveNodeColor(n, tagMap) }}
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-slate-100">{n.title}</p>
-                      {n.notes ? (
-                        <p className="truncate text-[11px] text-slate-500">{n.notes}</p>
-                      ) : null}
+              {filteredNodes.map((n, index) => {
+                const isHidden = !visibleNodeIds.has(n.id);
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => handleJump(n.id)}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition",
+                      index === activeIndex
+                        ? "bg-violet-500/20 ring-1 ring-violet-400/40"
+                        : "hover:bg-white/[0.06]"
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: resolveNodeColor(n, tagMap) }}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-xs font-semibold text-slate-100">{n.title}</p>
+                          {isHidden ? (
+                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] text-amber-300">
+                              oculta por filtro
+                            </span>
+                          ) : null}
+                        </div>
+                        {n.notes ? (
+                          <p className="truncate text-[11px] text-slate-500">{n.notes}</p>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                  <ArrowRight className="ml-2 h-3.5 w-3.5 shrink-0 text-slate-500" />
-                </button>
-              ))}
+                    <ArrowRight className="ml-2 h-3.5 w-3.5 shrink-0 text-slate-500" />
+                  </button>
+                );
+              })}
               {filteredNodes.length === 0 ? (
                 <div className="py-6 text-center">
                   <p className="text-xs text-slate-500">Sin resultados para &ldquo;{query}&rdquo;</p>
@@ -290,8 +328,7 @@ export function QuickCaptureModal({
                       type="button"
                       onClick={() => {
                         const created = addNode({ title: query.trim() });
-                        selectNode(created.id, true);
-                        onClose();
+                        handleJump(created.id);
                       }}
                       className="mt-2 inline-flex items-center gap-1 rounded-lg bg-violet-500/20 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/30"
                     >

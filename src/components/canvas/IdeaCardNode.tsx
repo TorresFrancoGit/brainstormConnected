@@ -31,13 +31,14 @@ const STATUS_META: Record<NodeStatus, { label: string; dot: string }> = {
 function cleanExcerpt(notes: string): string {
   return notes
     .replace(/\[\[([^\[\]]+)\]\]/g, "$1")
-    .replace(/[#*_`>-]/g, "")
+    .replace(/^\s*[-*>#]+\s+/gm, "")
+    .replace(/[*_`]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
 const HANDLE_CLASS =
-  "!h-2.5 !w-2.5 !border-2 !border-[#090b10] !bg-slate-400 opacity-0 transition-opacity group-hover:opacity-100 hover:!bg-violet-400";
+  "!h-3 !w-3 !border-2 !border-[#090b10] !bg-slate-400/80 opacity-35 transition-all group-hover:opacity-100 hover:!scale-125 hover:!bg-violet-400";
 
 function IdeaCardNodeComponent({ data, selected }: NodeProps<IdeaCardFlowNode>) {
   const excerpt = cleanExcerpt(data.notes);

@@ -56,6 +56,7 @@ export function WorkspaceShell() {
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
   const toast = useWorkspaceStore((s) => s.toast);
+  const titleFocusCounter = useWorkspaceStore((s) => s.titleFocusCounter);
 
   const hydrate = useWorkspaceStore((s) => s.hydrate);
   const setViewMode = useWorkspaceStore((s) => s.setViewMode);
@@ -74,10 +75,23 @@ export function WorkspaceShell() {
   });
   const [schemaModalOpen, setSchemaModalOpen] = useState(false);
 
-  // Hydrate persisted workspace once on mount
+  // Hydrate persisted workspace once on mount & adapt sidebar state to narrow screens
   useEffect(() => {
     void hydrate();
+    if (window.innerWidth < 1120) {
+      setLeftOpen(false);
+    }
+    if (window.innerWidth < 860) {
+      setRightOpen(false);
+    }
   }, [hydrate]);
+
+  // Auto-open right inspector when a new node is created by double-click
+  useEffect(() => {
+    if (titleFocusCounter > 0) {
+      setRightOpen(true);
+    }
+  }, [titleFocusCounter]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -247,6 +261,7 @@ export function WorkspaceShell() {
         open={quickModal.open}
         initialTab={quickModal.tab}
         board={board}
+        visibleNodeIds={filtered.visibleNodeIds}
         onClose={() => setQuickModal((prev) => ({ ...prev, open: false }))}
       />
 

@@ -150,7 +150,9 @@ export function LeftSidebar({
           <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
             {selectedNode
               ? `Analizando cadena desde "${selectedNode.title}".`
-              : "Seleccioná una idea para rastrear cómo impacta en el resto."}
+              : filters.focusMode
+                ? "Foco activo: hacé clic en cualquier idea del mapa para rastrear su cadena."
+                : "Seleccioná una idea para rastrear cómo impacta en el resto."}
           </p>
 
           {/* Depth */}
@@ -427,6 +429,33 @@ export function LeftSidebar({
                       className={cn(
                         "rounded-md py-1 text-[10.5px] font-medium transition",
                         physics.showLabels === opt.id
+                          ? "bg-white/15 text-white"
+                          : "bg-white/[0.04] text-slate-400 hover:text-slate-200"
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="text-[11px] text-slate-400">Etiquetas de enlaces</span>
+                <div className="mt-1 grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: "auto", label: "Auto" },
+                      { id: "always", label: "Siempre" },
+                      { id: "hover", label: "Hover" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updatePhysics({ showEdgeLabels: opt.id })}
+                      className={cn(
+                        "rounded-md py-1 text-[10.5px] font-medium transition",
+                        physics.showEdgeLabels === opt.id
                           ? "bg-white/15 text-white"
                           : "bg-white/[0.04] text-slate-400 hover:text-slate-200"
                       )}

@@ -9,6 +9,7 @@ import {
   type EdgeProps,
 } from "@xyflow/react";
 import type { LineStyle } from "@/types/graph";
+import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
 
 export interface RelationEdgeData extends Record<string, unknown> {
@@ -71,18 +72,25 @@ function RelationEdgeComponent({
         }}
       />
       <EdgeLabelRenderer>
-        <div
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            useWorkspaceStore.getState().selectEdge(id);
+          }}
           style={{
             position: "absolute",
             transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
             pointerEvents: "all",
+            borderColor: selected ? color : `${color}55`,
           }}
+          title="Hacé clic para editar esta relación"
           className={cn(
-            "nodrag nopan rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight backdrop-blur transition-all",
+            "nodrag nopan cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-tight backdrop-blur transition-all",
             dimmed ? "opacity-15" : "opacity-100",
             selected
               ? "scale-105 bg-[#171c2b] text-white shadow-lg"
-              : "bg-[#0d1018]/92 text-slate-200 hover:bg-[#161b29]"
+              : "bg-[#0d1018]/92 text-slate-200 hover:scale-105 hover:bg-[#161b29]"
           )}
         >
           <span className="inline-flex items-center gap-1.5">
@@ -97,7 +105,7 @@ function RelationEdgeComponent({
               </span>
             ) : null}
           </span>
-        </div>
+        </button>
       </EdgeLabelRenderer>
     </>
   );

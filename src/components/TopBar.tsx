@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   Download,
   FolderPlus,
@@ -9,6 +10,7 @@ import {
   Network,
   PanelLeft,
   PanelRight,
+  Pencil,
   Plus,
   Redo2,
   RotateCcw,
@@ -18,6 +20,7 @@ import {
   Trash2,
   Undo2,
   Upload,
+  X,
 } from "lucide-react";
 import type { Board } from "@/types/graph";
 import { exportBoardAsJson, parseImportedBoardJson } from "@/lib/storage";
@@ -51,9 +54,10 @@ export function TopBar({
 
   const selectBoard = useWorkspaceStore((s) => s.selectBoard);
   const createBoard = useWorkspaceStore((s) => s.createBoard);
+  const renameBoard = useWorkspaceStore((s) => s.renameBoard);
   const deleteBoard = useWorkspaceStore((s) => s.deleteBoard);
   const importBoard = useWorkspaceStore((s) => s.importBoard);
-  const resetDemoBoards = useWorkspaceStore((s) => s.resetDemoBoards);
+  const restoreDemoBoards = useWorkspaceStore((s) => s.restoreDemoBoards);
   const setViewMode = useWorkspaceStore((s) => s.setViewMode);
   const setDefaultRelationType = useWorkspaceStore((s) => s.setDefaultRelationType);
   const undo = useWorkspaceStore((s) => s.undo);
@@ -63,18 +67,35 @@ export function TopBar({
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [newBoardName, setNewBoardName] = useState("");
+  const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeRel =
     board.relationTypes.find((r) => r.id === defaultRelationTypeId) ?? board.relationTypes[0];
+
+  const closeBoardMenu = () => {
+    setBoardMenuOpen(false);
+    setCreatingBoard(false);
+    setRenamingBoardId(null);
+    setConfirmDeleteId(null);
+  };
 
   const handleCreateBoard = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBoardName.trim()) return;
     createBoard(newBoardName.trim());
     setNewBoardName("");
-    setCreatingBoard(false);
-    setBoardMenuOpen(false);
+    closeBoardMenu();
+  };
+
+  const handleRenameSubmit = (e: React.FormEvent, boardId: string) => {
+    e.preventDefault();
+    if (!renameValue.trim()) return;
+    renameBoard(boardId, renameValue.trim());
+    setRenamingBoardId(null);
+    showToast("Tablero renombrado");
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -91,9 +112,9 @@ export function TopBar({
   };
 
   return (
-    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0e1119]/95 px-3 backdrop-blur">
-      {/* Left: Brand + Sidebar toggle + Board Switcher */}
-      <div className="flex min-w-0 items-center gap-2">
+    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0e1119]/95 px-2.5 backdrop-blur sm:gap-3 sm:px-3">
+      {/* Left: Sidebar toggle + Brand + Board Switcher */}
+      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={onToggleLeft}
@@ -117,14 +138,14 @@ export function TopBar({
           </span>
         </div>
 
-        <div className="h-5 w-px bg-white/10" />
+        <div className="hidden h-5 w-px bg-white/10 sm:block" />
 
         {/* Board Dropdown */}
-        <div className="relative">
+        <div className="relative min-w-0">
           <button
             type="button"
-            onClick={() => setBoardMenuOpen((v) => !v)}
-            className="flex max-w-[210px] items-center gap-2 rounded-lg border border-white/10 bg-[#151926] px-2.5 py-1.5 text-left text-xs font-medium text-slate-100 transition hover:border-white/20 hover:bg-[#1a1f2f] sm:max-w-[260px]"
+            onClick={() => (boardMenuOpen ? closeBoardMenu() : setBoardMenuOpen(true))}
+            className="flex max-w-[155px] items-center gap-1.5 rounded-lg border border-white/10 bg-[#151926] px-2.5 py-1.5 text-left text-xs font-medium text-slate-100 transition hover:border-white/20 hover:bg-[#1a1f2f] sm:max-w-[240px]"
           >
             <span className="truncate">{board.name}</span>
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -132,56 +153,133 @@ export function TopBar({
 
           {boardMenuOpen ? (
             <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => {
-                  setBoardMenuOpen(false);
-                  setCreatingBoard(false);
-                }}
-              />
-              <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-white/12 bg-[#131724] p-2 shadow-2xl">
+              <div className="fixed inset-0 z-40" onClick={closeBoardMenu} />
+              <div className="absolute left-0 top-10 z-50 w-80 rounded-xl border border-white/12 bg-[#131724] p-2 shadow-2xl">
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                   Tableros ({boards.length})
                 </div>
-                <div className="mt-1 max-h-56 space-y-0.5 overflow-y-auto">
-                  {boards.map((b) => (
-                    <div
-                      key={b.id}
-                      className={cn(
-                        "group flex items-center justify-between rounded-lg px-2 py-1.5 text-xs transition",
-                        b.id === board.id
-                          ? "bg-violet-500/15 text-violet-200"
-                          : "text-slate-300 hover:bg-white/[0.06]"
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectBoard(b.id);
-                          setBoardMenuOpen(false);
-                        }}
-                        className="flex min-w-0 flex-1 flex-col text-left"
+                <div className="mt-1 max-h-60 space-y-1 overflow-y-auto">
+                  {boards.map((b) => {
+                    const isRenaming = renamingBoardId === b.id;
+                    const isConfirmingDelete = confirmDeleteId === b.id;
+
+                    if (isRenaming) {
+                      return (
+                        <form
+                          key={b.id}
+                          onSubmit={(e) => handleRenameSubmit(e, b.id)}
+                          className="flex items-center gap-1 rounded-lg bg-[#0b0e16] p-1"
+                        >
+                          <input
+                            autoFocus
+                            type="text"
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            className="min-w-0 flex-1 rounded px-2 py-1 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            title="Guardar nombre"
+                            className="rounded bg-violet-500 p-1 text-white hover:bg-violet-400"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingBoardId(null)}
+                            className="rounded p-1 text-slate-400 hover:text-white"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </form>
+                      );
+                    }
+
+                    if (isConfirmingDelete) {
+                      return (
+                        <div
+                          key={b.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="truncate text-rose-200">¿Eliminar &ldquo;{b.name}&rdquo;?</span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteBoard(b.id);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="rounded bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-400"
+                            >
+                              Sí
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-white/20"
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={b.id}
+                        className={cn(
+                          "group flex items-center justify-between rounded-lg px-2 py-1.5 text-xs transition",
+                          b.id === board.id
+                            ? "bg-violet-500/15 text-violet-200"
+                            : "text-slate-300 hover:bg-white/[0.06]"
+                        )}
                       >
-                        <span className="truncate font-medium">{b.name}</span>
-                        <span className="text-[10px] text-slate-500">
-                          {b.nodes.length} ideas · {b.edges.length} conexiones
-                        </span>
-                      </button>
-                      {boards.length > 1 ? (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deleteBoard(b.id);
+                          onClick={() => {
+                            selectBoard(b.id);
+                            closeBoardMenu();
                           }}
-                          title="Eliminar tablero"
-                          className="ml-1 rounded p-1 text-slate-500 opacity-0 transition hover:bg-rose-500/20 hover:text-rose-300 group-hover:opacity-100"
+                          className="flex min-w-0 flex-1 flex-col text-left"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <span className="truncate font-medium">{b.name}</span>
+                          <span className="text-[10px] text-slate-500">
+                            {b.nodes.length} ideas · {b.edges.length} conexiones
+                          </span>
                         </button>
-                      ) : null}
-                    </div>
-                  ))}
+                        <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteId(null);
+                              setRenamingBoardId(b.id);
+                              setRenameValue(b.name);
+                            }}
+                            title="Renombrar tablero"
+                            className="rounded p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          {boards.length > 1 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRenamingBoardId(null);
+                                setConfirmDeleteId(b.id);
+                              }}
+                              title="Eliminar tablero"
+                              className="rounded p-1 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="mt-2 border-t border-white/[0.08] pt-2">
@@ -224,13 +322,13 @@ export function TopBar({
                       <button
                         type="button"
                         onClick={() => {
-                          resetDemoBoards();
-                          setBoardMenuOpen(false);
+                          restoreDemoBoards();
+                          closeBoardMenu();
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-200"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Restaurar ejemplos iniciales
+                        Restaurar ejemplos (conserva los tuyos)
                       </button>
                     </div>
                   )}
@@ -253,35 +351,39 @@ export function TopBar({
             role="tab"
             aria-selected={viewMode === "graph"}
             onClick={() => setViewMode("graph")}
+            title="Vista Grafo orgánico (tecla 1)"
             className={cn(
-              "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
+              "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3",
               viewMode === "graph"
                 ? "bg-violet-500 text-white shadow-md shadow-violet-500/25"
                 : "text-slate-400 hover:text-slate-200"
             )}
           >
             <Network className="h-3.5 w-3.5" />
-            <span>Grafo orgánico</span>
+            <span className="hidden sm:inline">Grafo orgánico</span>
+            <span className="sm:hidden">Grafo</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === "canvas"}
             onClick={() => setViewMode("canvas")}
+            title="Vista Lienzo tarjetas (tecla 2)"
             className={cn(
-              "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
+              "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3",
               viewMode === "canvas"
                 ? "bg-violet-500 text-white shadow-md shadow-violet-500/25"
                 : "text-slate-400 hover:text-slate-200"
             )}
           >
             <LayoutDashboard className="h-3.5 w-3.5" />
-            <span>Lienzo tarjetas</span>
+            <span className="hidden sm:inline">Lienzo tarjetas</span>
+            <span className="sm:hidden">Lienzo</span>
           </button>
         </div>
 
         {/* Default relation type selector for new edges */}
-        <div className="hidden items-center gap-1.5 rounded-lg border border-white/10 bg-[#141824] px-2 py-1 md:flex">
+        <div className="hidden items-center gap-1.5 rounded-lg border border-white/10 bg-[#141824] px-2 py-1 lg:flex">
           <span className="text-[10px] font-medium text-slate-500">Enlace:</span>
           <span
             className="h-2 w-2 rounded-full"
@@ -289,7 +391,7 @@ export function TopBar({
           />
           <select
             aria-label="Tipo de relación por defecto al conectar"
-            value={defaultRelationTypeId}
+            value={activeRel?.id ?? defaultRelationTypeId}
             onChange={(e) => setDefaultRelationType(e.target.value)}
             className="bg-transparent text-xs font-medium text-slate-200 focus:outline-none"
           >
@@ -303,12 +405,12 @@ export function TopBar({
       </div>
 
       {/* Right: Quick Capture, Search, Undo/Redo, Export/Import, Schema, Inspector Toggle */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1">
         <button
           type="button"
           onClick={() => onOpenQuickCapture("jump")}
           title="Buscar o saltar a una idea (Ctrl+K)"
-          className="hidden h-8 items-center gap-2 rounded-lg border border-white/10 bg-[#141824] px-2.5 text-xs text-slate-400 transition hover:border-white/20 hover:text-slate-200 lg:flex"
+          className="hidden h-8 items-center gap-2 rounded-lg border border-white/10 bg-[#141824] px-2.5 text-xs text-slate-400 transition hover:border-white/20 hover:text-slate-200 xl:flex"
         >
           <Search className="h-3.5 w-3.5" />
           <span>Ir a…</span>
@@ -324,12 +426,12 @@ export function TopBar({
           className="flex h-8 items-center gap-1.5 rounded-lg bg-violet-500 px-2.5 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition hover:bg-violet-400"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Nueva idea</span>
+          <span className="hidden md:inline">Nueva idea</span>
         </button>
 
         <div className="mx-0.5 hidden h-5 w-px bg-white/10 sm:block" />
 
-        <div className="hidden items-center gap-0.5 sm:flex">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             disabled={!canUndo}
@@ -344,7 +446,7 @@ export function TopBar({
             disabled={!canRedo}
             onClick={redo}
             title="Rehacer (Ctrl+Y)"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+            className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white disabled:opacity-30 sm:flex"
           >
             <Redo2 className="h-3.5 w-3.5" />
           </button>
@@ -363,7 +465,7 @@ export function TopBar({
               showToast("Tablero exportado a JSON");
             }}
             title="Exportar tablero (.json)"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
+            className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white md:flex"
           >
             <Download className="h-3.5 w-3.5" />
           </button>
@@ -371,7 +473,7 @@ export function TopBar({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             title="Importar tablero (.json)"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
+            className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white md:flex"
           >
             <Upload className="h-3.5 w-3.5" />
           </button>

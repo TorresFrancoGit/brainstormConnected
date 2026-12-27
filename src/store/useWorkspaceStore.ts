@@ -14,11 +14,18 @@ import type {
   TagDefinition,
   ViewMode,
 } from "@/types/graph";
-import { computeAutoCanvasLayout, createId } from "@/lib/graph-utils";
+import {
+  computeAutoCanvasLayout,
+  createId,
+  extractWikiLinks,
+  filterBoard,
+} from "@/lib/graph-utils";
 import { createBlankBoard, createInitialWorkspace } from "@/lib/seed-data";
-import { workspaceRepository } from "@/lib/storage";
+import { liveGraphPositions } from "@/lib/live-graph-positions";
+import { sanitizeBoard, workspaceRepository } from "@/lib/storage";
 
 const MAX_HISTORY = 40;
+const HISTORY_COALESCE_MS = 900;
 
 const DEFAULT_PHYSICS: PhysicsSettings = {
   paused: false,
@@ -51,6 +58,7 @@ interface AddNodeInput {
   connectFromId?: string;
   connectToId?: string;
   relationTypeId?: string;
+  autoFocusTitle?: boolean;
 }
 
 interface WorkspaceState {
@@ -70,6 +78,8 @@ interface WorkspaceState {
   toast: string | null;
   focusRequestCounter: number;
   focusRequestNodeId: string | null;
+  titleFocusCounter: number;
+  titleFocusNodeId: string | null;
 
   // Lifecycle
   hydrate: () => Promise<void>;
@@ -81,11 +91,11 @@ interface WorkspaceState {
   renameBoard: (boardId: string, name: string, description?: string) => void;
   deleteBoard: (boardId: string) => void;
   importBoard: (board: Board) => void;
-  resetDemoBoards: () => void;
+  restoreDemoBoards: () => void;
 
   // View & UI
   setViewMode: (mode: ViewMode) => void;
-  selectNode: (nodeId: string | null, panTo?: boolean) => void;
+  selectNode: (nodeId: string | null, panTo?: boolean, ensureVisible?: boolean) => void;
   selectEdge: (edgeId: string | null) => void;
   clearSelection: () => void;
   setHoveredNode: (nodeId: string | null) => void;
@@ -99,7 +109,8 @@ interface WorkspaceState {
   addNode: (input: AddNodeInput) => IdeaNode;
   updateNode: (
     nodeId: string,
-    patch: Partial<Pick<IdeaNode, "title" | "notes" | "tagIds" | "status" | "color" | "pinned">>
+    patch: Partial<Pick<IdeaNode, "title" | "notes" | "tagIds" | "status" | "color" | "pinned">>,
+    coalesceKey?: string
   ) => void;
   deleteNode: (nodeId: string) => void;
   togglePinNode: (nodeId: string) => void;
@@ -107,6 +118,7 @@ interface WorkspaceState {
   updateNodeCanvasPosition: (nodeId: string, pos: Point, recordHistory?: boolean) => void;
   updateNodeGraphPosition: (nodeId: string, pos: Point, pinned?: boolean) => void;
   batchUpdateGraphPositions: (positions: Map<string, Point>) => void;
+  syncWikiLinksForNode: (nodeId: string) => number;
 
   // Layout helpers
   syncGraphToCanvas: () => void;
@@ -121,7 +133,8 @@ interface WorkspaceState {
   ) => IdeaEdge | null;
   updateEdge: (
     edgeId: string,
-    patch: Partial<Pick<IdeaEdge, "relationTypeId" | "label" | "note" | "directed">>
+    patch: Partial<Pick<IdeaEdge, "relationTypeId" | "label" | "note" | "directed">>,
+    coalesceKey?: string
   ) => void;
   swapEdgeDirection: (edgeId: string) => void;
   deleteEdge: (edgeId: string) => void;
@@ -150,6 +163,13 @@ interface WorkspaceState {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let lastHistoryKey: string | null = null;
+let lastHistoryTime = 0;
+
+function resetCoalesceWindow() {
+  lastHistoryKey = null;
+  lastHistoryTime = 0;
+}
 
 function schedulePersist(boards: Board[], activeBoardId: string) {
   if (saveTimer) clearTimeout(saveTimer);
@@ -166,10 +186,22 @@ function getActiveBoard(state: { boards: Board[]; activeBoardId: string }): Boar
   return state.boards.find((b) => b.id === state.activeBoardId) ?? state.boards[0];
 }
 
+function pickDefaultRelId(board: Board, preferred?: string): string {
+  if (preferred && board.relationTypes.some((r) => r.id === preferred)) {
+    return preferred;
+  }
+  return (
+    board.relationTypes.find((r) => r.id === "rel_affects")?.id ??
+    board.relationTypes[0]?.id ??
+    "rel_related"
+  );
+}
+
 function replaceActiveBoard(
   state: WorkspaceState,
   updater: (board: Board) => Board,
-  recordHistory = true
+  recordHistory = true,
+  coalesceKey?: string
 ): Partial<WorkspaceState> {
   const current = getActiveBoard(state);
   const nextBoard = {
@@ -183,6 +215,14 @@ function replaceActiveBoard(
     return { boards: nextBoards };
   }
 
+  const now = Date.now();
+  if (coalesceKey && lastHistoryKey === coalesceKey && now - lastHistoryTime < HISTORY_COALESCE_MS) {
+    lastHistoryTime = now;
+    return { boards: nextBoards, future: [] };
+  }
+
+  lastHistoryKey = coalesceKey ?? null;
+  lastHistoryTime = now;
   const nextPast = [...state.past, structuredClone(current)].slice(-MAX_HISTORY);
   return {
     boards: nextBoards,
@@ -201,7 +241,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectedNodeId: null,
   selectedEdgeId: null,
   hoveredNodeId: null,
-  defaultRelationTypeId: "rel_affects",
+  defaultRelationTypeId: pickDefaultRelId(initialSeed.boards[0]),
   connectMode: false,
   physics: DEFAULT_PHYSICS,
   filters: DEFAULT_FILTERS,
@@ -210,6 +250,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toast: null,
   focusRequestCounter: 0,
   focusRequestNodeId: null,
+  titleFocusCounter: 0,
+  titleFocusNodeId: null,
 
   hydrate: async () => {
     if (get().hydrated) return;
@@ -223,7 +265,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         hydrated: true,
         boards: saved.boards,
         activeBoardId: validActive,
-        defaultRelationTypeId: activeBoard.relationTypes[0]?.id ?? "rel_related",
+        defaultRelationTypeId: pickDefaultRelId(activeBoard, get().defaultRelationTypeId),
       });
     } else {
       set({ hydrated: true });
@@ -242,6 +284,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectBoard: (boardId) => {
     const board = get().boards.find((b) => b.id === boardId);
     if (!board) return;
+    resetCoalesceWindow();
     schedulePersist(get().boards, boardId);
     set({
       activeBoardId: boardId,
@@ -252,11 +295,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       filters: DEFAULT_FILTERS,
       past: [],
       future: [],
-      defaultRelationTypeId: board.relationTypes[2]?.id ?? board.relationTypes[0]?.id ?? "rel_related",
+      defaultRelationTypeId: pickDefaultRelId(board),
     });
   },
 
   createBoard: (name, description = "") => {
+    resetCoalesceWindow();
     const board = createBlankBoard(name, description);
     const nextBoards = [...get().boards, board];
     schedulePersist(nextBoards, board.id);
@@ -268,7 +312,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       filters: DEFAULT_FILTERS,
       past: [],
       future: [],
-      defaultRelationTypeId: board.relationTypes[0]?.id ?? "rel_related",
+      defaultRelationTypeId: pickDefaultRelId(board),
     });
     get().showToast(`Tablero "${board.name}" creado`);
   },
@@ -296,26 +340,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       get().showToast("Debe quedar al menos un tablero activo");
       return;
     }
+    resetCoalesceWindow();
     const nextBoards = boards.filter((b) => b.id !== boardId);
     const nextActive = activeBoardId === boardId ? nextBoards[0].id : activeBoardId;
+    const nextActiveBoard = nextBoards.find((b) => b.id === nextActive) ?? nextBoards[0];
     schedulePersist(nextBoards, nextActive);
     set({
       boards: nextBoards,
       activeBoardId: nextActive,
       selectedNodeId: null,
       selectedEdgeId: null,
+      filters: DEFAULT_FILTERS,
       past: [],
       future: [],
+      defaultRelationTypeId: pickDefaultRelId(nextActiveBoard),
     });
     get().showToast("Tablero eliminado");
   },
 
   importBoard: (incoming) => {
+    resetCoalesceWindow();
     const now = new Date().toISOString();
+    const sanitized = sanitizeBoard(incoming);
     const cloned: Board = {
-      ...structuredClone(incoming),
+      ...sanitized,
       id: createId("board"),
-      name: incoming.name || "Tablero importado",
       updatedAt: now,
     };
     const nextBoards = [...get().boards, cloned];
@@ -328,34 +377,71 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       filters: DEFAULT_FILTERS,
       past: [],
       future: [],
+      defaultRelationTypeId: pickDefaultRelId(cloned),
     });
     get().showToast(`Importado "${cloned.name}"`);
   },
 
-  resetDemoBoards: () => {
+  /**
+   * Restores the initial example boards safely WITHOUT deleting user-created custom boards.
+   */
+  restoreDemoBoards: () => {
+    resetCoalesceWindow();
     const fresh = createInitialWorkspace();
-    schedulePersist(fresh.boards, fresh.activeBoardId);
+    const demoIds = new Set(fresh.boards.map((b) => b.id));
+    const userBoards = get().boards.filter((b) => !demoIds.has(b.id));
+    const nextBoards = [...fresh.boards, ...userBoards];
+    const nextActive = fresh.boards[0].id;
+    schedulePersist(nextBoards, nextActive);
     set({
-      boards: fresh.boards,
-      activeBoardId: fresh.activeBoardId,
+      boards: nextBoards,
+      activeBoardId: nextActive,
       selectedNodeId: null,
       selectedEdgeId: null,
       filters: DEFAULT_FILTERS,
       past: [],
       future: [],
+      defaultRelationTypeId: pickDefaultRelId(fresh.boards[0]),
     });
-    get().showToast("Ejemplos iniciales restaurados");
+    get().showToast(
+      userBoards.length > 0
+        ? "Ejemplos restaurados (tus tableros propios se conservaron)"
+        : "Ejemplos iniciales restaurados"
+    );
   },
 
   setViewMode: (viewMode) => set({ viewMode, connectMode: false }),
 
-  selectNode: (nodeId, panTo = false) =>
+  selectNode: (nodeId, panTo = false, ensureVisible = false) => {
+    let clearedFilters = false;
+    let nextFilters = get().filters;
+
+    if (nodeId && ensureVisible) {
+      const board = getActiveBoard(get());
+      const { visibleNodeIds } = filterBoard(board, nextFilters);
+      if (!visibleNodeIds.has(nodeId)) {
+        nextFilters = {
+          ...DEFAULT_FILTERS,
+          focusMode: nextFilters.focusMode,
+          focusDepth: nextFilters.focusDepth,
+          impactDirection: nextFilters.impactDirection,
+        };
+        clearedFilters = true;
+      }
+    }
+
     set((state) => ({
       selectedNodeId: nodeId,
       selectedEdgeId: null,
+      filters: clearedFilters ? nextFilters : state.filters,
       focusRequestCounter: panTo && nodeId ? state.focusRequestCounter + 1 : state.focusRequestCounter,
       focusRequestNodeId: panTo && nodeId ? nodeId : state.focusRequestNodeId,
-    })),
+    }));
+
+    if (clearedFilters) {
+      get().showToast("Filtros limpiados para mostrar la idea seleccionada");
+    }
+  },
 
   selectEdge: (edgeId) => set({ selectedEdgeId: edgeId, selectedNodeId: null }),
 
@@ -377,8 +463,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   addNode: (input) => {
     const now = new Date().toISOString();
-    const board = getActiveBoard(get());
-    const offset = board.nodes.length * 24;
+    const state = get();
+    const board = getActiveBoard(state);
+    const offset = board.nodes.length * 28;
     const defaultPos = {
       x: Math.round(((offset % 280) - 140) + (Math.random() - 0.5) * 60),
       y: Math.round((((offset * 1.4) % 220) - 110) + (Math.random() - 0.5) * 60),
@@ -397,7 +484,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       updatedAt: now,
     };
 
-    const relId = input.relationTypeId ?? get().defaultRelationTypeId;
+    const relId = pickDefaultRelId(board, input.relationTypeId ?? state.defaultRelationTypeId);
     const extraEdges: IdeaEdge[] = [];
     if (input.connectFromId && board.nodes.some((n) => n.id === input.connectFromId)) {
       extraEdges.push({
@@ -418,28 +505,50 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
     }
 
-    set((state) => ({
-      ...replaceActiveBoard(state, (b) => ({
-        ...b,
-        nodes: [...b.nodes, newNode],
-        edges: extraEdges.length > 0 ? [...b.edges, ...extraEdges] : b.edges,
-      })),
+    // Check if active filters would hide the freshly created node
+    const candidateBoard: Board = {
+      ...board,
+      nodes: [...board.nodes, newNode],
+      edges: extraEdges.length > 0 ? [...board.edges, ...extraEdges] : board.edges,
+    };
+    const { visibleNodeIds } = filterBoard(candidateBoard, state.filters);
+    const needResetFilters = !visibleNodeIds.has(newNode.id);
+
+    set((prev) => ({
+      ...replaceActiveBoard(prev, () => candidateBoard),
       selectedNodeId: newNode.id,
       selectedEdgeId: null,
+      filters: needResetFilters
+        ? {
+            ...DEFAULT_FILTERS,
+            focusMode: prev.filters.focusMode,
+            focusDepth: prev.filters.focusDepth,
+            impactDirection: prev.filters.impactDirection,
+          }
+        : prev.filters,
+      titleFocusCounter: input.autoFocusTitle
+        ? prev.titleFocusCounter + 1
+        : prev.titleFocusCounter,
+      titleFocusNodeId: input.autoFocusTitle ? newNode.id : prev.titleFocusNodeId,
     }));
 
     return newNode;
   },
 
-  updateNode: (nodeId, patch) => {
+  updateNode: (nodeId, patch, coalesceKey) => {
     const now = new Date().toISOString();
     set((state) =>
-      replaceActiveBoard(state, (b) => ({
-        ...b,
-        nodes: b.nodes.map((n) =>
-          n.id === nodeId ? { ...n, ...patch, updatedAt: now } : n
-        ),
-      }))
+      replaceActiveBoard(
+        state,
+        (b) => ({
+          ...b,
+          nodes: b.nodes.map((n) =>
+            n.id === nodeId ? { ...n, ...patch, updatedAt: now } : n
+          ),
+        }),
+        true,
+        coalesceKey
+      )
     );
   },
 
@@ -537,16 +646,73 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     );
   },
 
+  syncWikiLinksForNode: (nodeId) => {
+    const state = get();
+    const board = getActiveBoard(state);
+    const node = board.nodes.find((n) => n.id === nodeId);
+    if (!node) return 0;
+
+    const mentioned = extractWikiLinks(node.notes);
+    if (mentioned.length === 0) return 0;
+
+    const titleMap = new Map(board.nodes.map((n) => [n.title.toLowerCase(), n]));
+    const relatedRelId =
+      board.relationTypes.find((r) => r.id === "rel_related")?.id ??
+      pickDefaultRelId(board, state.defaultRelationTypeId);
+
+    const newEdges: IdeaEdge[] = [];
+    const now = new Date().toISOString();
+
+    for (const rawTitle of mentioned) {
+      const target = titleMap.get(rawTitle.toLowerCase());
+      if (!target || target.id === nodeId) continue;
+
+      const alreadyConnected = board.edges.some(
+        (e) =>
+          (e.source === nodeId && e.target === target.id) ||
+          (e.source === target.id && e.target === nodeId)
+      );
+      if (alreadyConnected) continue;
+
+      newEdges.push({
+        id: createId("edge"),
+        source: nodeId,
+        target: target.id,
+        relationTypeId: relatedRelId,
+        createdAt: now,
+      });
+    }
+
+    if (newEdges.length > 0) {
+      set((prev) =>
+        replaceActiveBoard(prev, (b) => ({
+          ...b,
+          edges: [...b.edges, ...newEdges],
+        }))
+      );
+      get().showToast(
+        newEdges.length === 1
+          ? "1 mención [[…]] conectada al grafo"
+          : `${newEdges.length} menciones [[…]] conectadas al grafo`
+      );
+    }
+    return newEdges.length;
+  },
+
   syncGraphToCanvas: () => {
     set((state) =>
       replaceActiveBoard(state, (b) => ({
         ...b,
-        nodes: b.nodes.map((n) => ({
-          ...n,
-          canvasPos: n.graphPos
-            ? { x: Math.round(n.graphPos.x * 1.85), y: Math.round(n.graphPos.y * 1.55) }
-            : n.canvasPos,
-        })),
+        nodes: b.nodes.map((n) => {
+          const live = liveGraphPositions.get(n.id) ?? n.graphPos;
+          return {
+            ...n,
+            graphPos: live ? { x: Math.round(live.x), y: Math.round(live.y) } : n.graphPos,
+            canvasPos: live
+              ? { x: Math.round(live.x * 1.85), y: Math.round(live.y * 1.55) }
+              : n.canvasPos,
+          };
+        }),
       }))
     );
     get().showToast("Posiciones del Grafo copiadas al Lienzo");
@@ -570,8 +736,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   addEdge: (source, target, relationTypeId, note) => {
     if (source === target) return null;
-    const board = getActiveBoard(get());
-    const relId = relationTypeId ?? get().defaultRelationTypeId ?? board.relationTypes[0]?.id ?? "rel_related";
+    const state = get();
+    const board = getActiveBoard(state);
+    const relId = pickDefaultRelId(board, relationTypeId ?? state.defaultRelationTypeId);
 
     const duplicate = board.edges.find(
       (e) => e.source === source && e.target === target && e.relationTypeId === relId
@@ -591,8 +758,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       createdAt: new Date().toISOString(),
     };
 
-    set((state) => ({
-      ...replaceActiveBoard(state, (b) => ({
+    set((prev) => ({
+      ...replaceActiveBoard(prev, (b) => ({
         ...b,
         edges: [...b.edges, edge],
       })),
@@ -603,16 +770,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return edge;
   },
 
-  updateEdge: (edgeId, patch) => {
+  updateEdge: (edgeId, patch, coalesceKey) => {
     set((state) =>
-      replaceActiveBoard(state, (b) => ({
-        ...b,
-        edges: b.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)),
-      }))
+      replaceActiveBoard(
+        state,
+        (b) => ({
+          ...b,
+          edges: b.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)),
+        }),
+        true,
+        coalesceKey
+      )
     );
   },
 
   swapEdgeDirection: (edgeId) => {
+    const board = getActiveBoard(get());
+    const edge = board.edges.find((e) => e.id === edgeId);
+    if (!edge) return;
+
+    const wouldDuplicate = board.edges.some(
+      (other) =>
+        other.id !== edge.id &&
+        other.source === edge.target &&
+        other.target === edge.source &&
+        other.relationTypeId === edge.relationTypeId
+    );
+    if (wouldDuplicate) {
+      get().showToast("Ya existe una conexión igual en sentido contrario");
+      return;
+    }
+
     set((state) =>
       replaceActiveBoard(state, (b) => ({
         ...b,
@@ -727,8 +915,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   undo: () => {
-    const { past, future, boards, activeBoardId } = get();
+    const { past, future, boards, activeBoardId, selectedNodeId, selectedEdgeId, defaultRelationTypeId } = get();
     if (past.length === 0) return;
+    resetCoalesceWindow();
     const previous = past[past.length - 1];
     const current = getActiveBoard({ boards, activeBoardId });
     const nextBoards = boards.map((b) => (b.id === activeBoardId ? previous : b));
@@ -737,12 +926,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       boards: nextBoards,
       past: past.slice(0, -1),
       future: [structuredClone(current), ...future].slice(0, MAX_HISTORY),
+      selectedNodeId:
+        selectedNodeId && previous.nodes.some((n) => n.id === selectedNodeId)
+          ? selectedNodeId
+          : null,
+      selectedEdgeId:
+        selectedEdgeId && previous.edges.some((e) => e.id === selectedEdgeId)
+          ? selectedEdgeId
+          : null,
+      defaultRelationTypeId: pickDefaultRelId(previous, defaultRelationTypeId),
     });
   },
 
   redo: () => {
-    const { past, future, boards, activeBoardId } = get();
+    const { past, future, boards, activeBoardId, selectedNodeId, selectedEdgeId, defaultRelationTypeId } = get();
     if (future.length === 0) return;
+    resetCoalesceWindow();
     const next = future[0];
     const current = getActiveBoard({ boards, activeBoardId });
     const nextBoards = boards.map((b) => (b.id === activeBoardId ? next : b));
@@ -751,6 +950,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       boards: nextBoards,
       past: [...past, structuredClone(current)].slice(-MAX_HISTORY),
       future: future.slice(1),
+      selectedNodeId:
+        selectedNodeId && next.nodes.some((n) => n.id === selectedNodeId)
+          ? selectedNodeId
+          : null,
+      selectedEdgeId:
+        selectedEdgeId && next.edges.some((e) => e.id === selectedEdgeId)
+          ? selectedEdgeId
+          : null,
+      defaultRelationTypeId: pickDefaultRelId(next, defaultRelationTypeId),
     });
   },
 }));

@@ -16,6 +16,7 @@ import {
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from "d3-zoom";
 import {
+  Compass,
   Crosshair,
   Link2,
   Maximize2,
@@ -24,6 +25,8 @@ import {
   Pin,
   Play,
   Plus,
+  RotateCcw,
+  X,
 } from "lucide-react";
 import type {
   Board,
@@ -39,6 +42,7 @@ import {
   resolveEdgeRelation,
   resolveNodeColor,
 } from "@/lib/graph-utils";
+import { liveGraphPositions } from "@/lib/live-graph-positions";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
 
@@ -144,6 +148,7 @@ export function OrganicGraphView({
 
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
+  const filters = useWorkspaceStore((s) => s.filters);
   const physics = useWorkspaceStore((s) => s.physics);
   const connectMode = useWorkspaceStore((s) => s.connectMode);
   const defaultRelationTypeId = useWorkspaceStore((s) => s.defaultRelationTypeId);
@@ -157,6 +162,8 @@ export function OrganicGraphView({
   const addEdge = useWorkspaceStore((s) => s.addEdge);
   const setConnectMode = useWorkspaceStore((s) => s.setConnectMode);
   const updatePhysics = useWorkspaceStore((s) => s.updatePhysics);
+  const updateFilters = useWorkspaceStore((s) => s.updateFilters);
+  const resetFilters = useWorkspaceStore((s) => s.resetFilters);
   const updateNodeGraphPosition = useWorkspaceStore((s) => s.updateNodeGraphPosition);
   const batchUpdateGraphPositions = useWorkspaceStore((s) => s.batchUpdateGraphPositions);
   const showToast = useWorkspaceStore((s) => s.showToast);
@@ -188,6 +195,13 @@ export function OrganicGraphView({
 
   const defaultRel = relationMap.get(defaultRelationTypeId) ?? board.relationTypes[0];
 
+  // Structural topology key: prevents editing node titles/notes/tags from restarting physics!
+  const topologyKey = useMemo(() => {
+    const nKey = visibleNodes.map((n) => `${n.id}:${n.pinned ? 1 : 0}`).join("|");
+    const eKey = visibleEdges.map((e) => `${e.id}:${e.source}>${e.target}`).join("|");
+    return `${board.id}#${nKey}#${eKey}`;
+  }, [board.id, visibleNodes, visibleEdges]);
+
   // Mutable high-frequency refs (zero React re-renders during physics & hover)
   const simRef = useRef<Simulation<SimNode, SimLink> | null>(null);
   const simNodesRef = useRef<Map<string, SimNode>>(new Map());
@@ -216,8 +230,8 @@ export function OrganicGraphView({
 
   const connectModeRef = useRef(connectMode);
   connectModeRef.current = connectMode;
-  const physicsPausedRef = useRef(physics.paused);
-  physicsPausedRef.current = physics.paused;
+  const physicsRef = useRef(physics);
+  physicsRef.current = physics;
 
   const renderPropsRef = useRef<RenderPropsRef>({
     nodes: visibleNodes,
@@ -284,6 +298,18 @@ export function OrganicGraphView({
     edgeCurveMapRef.current = curves;
   }, [visibleEdges]);
 
+  const flushLivePositions = useCallback(() => {
+    const snapshot = new Map<string, Point>();
+    for (const [id, sn] of simNodesRef.current.entries()) {
+      const pt = { x: sn.x, y: sn.y };
+      liveGraphPositions.set(id, pt);
+      snapshot.set(id, pt);
+    }
+    if (snapshot.size > 0) {
+      batchUpdateGraphPositions(snapshot);
+    }
+  }, [batchUpdateGraphPositions]);
+
   // Fit graph nicely into viewport
   const fitToView = useCallback(() => {
     const canvas = canvasRef.current;
@@ -329,7 +355,118 @@ export function OrganicGraphView({
     select(canvas).call(zb.scaleBy, factor);
   }, []);
 
-  // Pan to node when requested (e.g. from quick search or inspector click)
+  // Synchronize board topology into D3 simulation ONLY when topology or pinning changes
+  const prevBoardIdRef = useRef<string>(board.id);
+  const prevTopologyKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (prevTopologyKeyRef.current === topologyKey && simRef.current) {
+      return;
+    }
+    prevTopologyKeyRef.current = topologyKey;
+
+    const boardChanged = prevBoardIdRef.current !== board.id;
+    prevBoardIdRef.current = board.id;
+
+    if (boardChanged) {
+      liveGraphPositions.clear();
+    }
+
+    const existing = boardChanged ? new Map<string, SimNode>() : simNodesRef.current;
+    const nextMap = new Map<string, SimNode>();
+    const rpNodes = renderPropsRef.current.nodes;
+    const rpEdges = renderPropsRef.current.edges;
+
+    for (const node of rpNodes) {
+      const prev = existing.get(node.id);
+      const x = prev ? prev.x : node.graphPos?.x ?? node.canvasPos.x * 0.55;
+      const y = prev ? prev.y : node.graphPos?.y ?? node.canvasPos.y * 0.55;
+      const simNode: SimNode = prev ?? { id: node.id, x, y };
+      simNode.x = x;
+      simNode.y = y;
+
+      if (node.pinned) {
+        simNode.fx = x;
+        simNode.fy = y;
+      } else if (
+        dragStateRef.current.mode !== "move-node" ||
+        dragStateRef.current.nodeId !== node.id
+      ) {
+        simNode.fx = null;
+        simNode.fy = null;
+      }
+
+      nextMap.set(node.id, simNode);
+      liveGraphPositions.set(node.id, { x: simNode.x, y: simNode.y });
+    }
+
+    simNodesRef.current = nextMap;
+    const simNodesArray = Array.from(nextMap.values());
+    const simLinksArray: SimLink[] = rpEdges
+      .filter((e) => nextMap.has(e.source) && nextMap.has(e.target))
+      .map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+      }));
+    simLinksRef.current = simLinksArray;
+
+    if (!simRef.current) {
+      const p = physicsRef.current;
+      const sim = forceSimulation<SimNode>(simNodesArray)
+        .force(
+          "link",
+          forceLink<SimNode, SimLink>(simLinksArray)
+            .id((d) => d.id)
+            .distance(p.linkDistance)
+            .strength(0.55)
+        )
+        .force("charge", forceManyBody<SimNode>().strength(p.chargeStrength))
+        .force("x", forceX<SimNode>(0).strength(p.centerStrength))
+        .force("y", forceY<SimNode>(0).strength(p.centerStrength))
+        .force("center", forceCenter<SimNode>(0, 0).strength(0.02))
+        .force(
+          "collide",
+          forceCollide<SimNode>().radius((d) => {
+            const deg = renderPropsRef.current.degreeMap.get(d.id)?.total ?? 0;
+            return getNodeRadius(deg) + 18;
+          })
+        )
+        .alphaDecay(0.035);
+
+      sim.on("tick", () => {
+        for (const [id, sn] of simNodesRef.current.entries()) {
+          liveGraphPositions.set(id, { x: sn.x, y: sn.y });
+        }
+      });
+
+      sim.on("end", () => {
+        flushLivePositions();
+      });
+
+      if (p.paused) {
+        sim.stop();
+      }
+      simRef.current = sim;
+    } else {
+      const sim = simRef.current;
+      sim.nodes(simNodesArray);
+      const linkForce = sim.force("link") as
+        | ReturnType<typeof forceLink<SimNode, SimLink>>
+        | undefined;
+      if (linkForce) {
+        linkForce.links(simLinksArray);
+      }
+      if (!physicsRef.current.paused) {
+        sim.alpha(boardChanged ? 0.85 : 0.35).restart();
+      }
+    }
+
+    if (boardChanged) {
+      requestAnimationFrame(() => fitToView());
+    }
+  }, [board.id, topologyKey, flushLivePositions, fitToView]);
+
+  // Pan to node when requested (declared AFTER topology sync so newly created nodes exist!)
   useEffect(() => {
     if (!focusRequestNodeId || focusRequestCounter === 0) return;
     const simNode = simNodesRef.current.get(focusRequestNodeId);
@@ -345,108 +482,19 @@ export function OrganicGraphView({
     select(canvas).call(zb.transform, nextTransform);
   }, [focusRequestCounter, focusRequestNodeId]);
 
-  // Synchronize board nodes & edges into D3 simulation
-  const prevBoardIdRef = useRef<string>(board.id);
-  useEffect(() => {
-    const boardChanged = prevBoardIdRef.current !== board.id;
-    prevBoardIdRef.current = board.id;
-
-    const existing = boardChanged ? new Map<string, SimNode>() : simNodesRef.current;
-    const nextMap = new Map<string, SimNode>();
-
-    for (const node of visibleNodes) {
-      const prev = existing.get(node.id);
-      const x = prev ? prev.x : node.graphPos?.x ?? node.canvasPos.x * 0.55;
-      const y = prev ? prev.y : node.graphPos?.y ?? node.canvasPos.y * 0.55;
-      const simNode: SimNode = prev ?? { id: node.id, x, y };
-      simNode.x = x;
-      simNode.y = y;
-
-      if (node.pinned) {
-        simNode.fx = x;
-        simNode.fy = y;
-      } else if (dragStateRef.current.mode !== "move-node" || dragStateRef.current.nodeId !== node.id) {
-        simNode.fx = null;
-        simNode.fy = null;
-      }
-
-      nextMap.set(node.id, simNode);
-    }
-
-    simNodesRef.current = nextMap;
-    const simNodesArray = Array.from(nextMap.values());
-    const simLinksArray: SimLink[] = visibleEdges
-      .filter((e) => nextMap.has(e.source) && nextMap.has(e.target))
-      .map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-      }));
-    simLinksRef.current = simLinksArray;
-
-    if (!simRef.current) {
-      const sim = forceSimulation<SimNode>(simNodesArray)
-        .force(
-          "link",
-          forceLink<SimNode, SimLink>(simLinksArray)
-            .id((d) => d.id)
-            .distance(physics.linkDistance)
-            .strength(0.55)
-        )
-        .force("charge", forceManyBody<SimNode>().strength(physics.chargeStrength))
-        .force("x", forceX<SimNode>(0).strength(physics.centerStrength))
-        .force("y", forceY<SimNode>(0).strength(physics.centerStrength))
-        .force("center", forceCenter<SimNode>(0, 0).strength(0.02))
-        .force(
-          "collide",
-          forceCollide<SimNode>().radius((d) => {
-            const deg = renderPropsRef.current.degreeMap.get(d.id)?.total ?? 0;
-            return getNodeRadius(deg) + 18;
-          })
-        )
-        .alphaDecay(0.035);
-
-      sim.on("end", () => {
-        const snapshot = new Map<string, Point>();
-        for (const [id, sn] of simNodesRef.current.entries()) {
-          snapshot.set(id, { x: sn.x, y: sn.y });
-        }
-        batchUpdateGraphPositions(snapshot);
-      });
-
-      simRef.current = sim;
-    } else {
-      const sim = simRef.current;
-      sim.nodes(simNodesArray);
-      const linkForce = sim.force("link") as ReturnType<typeof forceLink<SimNode, SimLink>> | undefined;
-      if (linkForce) {
-        linkForce.links(simLinksArray);
-      }
-      if (!physicsPausedRef.current) {
-        sim.alpha(boardChanged ? 0.85 : 0.4).restart();
-      }
-    }
-
-    if (boardChanged) {
-      requestAnimationFrame(() => fitToView());
-    }
-  }, [
-    board.id,
-    visibleNodes,
-    visibleEdges,
-    batchUpdateGraphPositions,
-    fitToView,
-    physics.chargeStrength,
-    physics.linkDistance,
-    physics.centerStrength,
-  ]);
-
   // Apply live physics slider adjustments
+  const firstPhysicsSyncRef = useRef(true);
   useEffect(() => {
     const sim = simRef.current;
     if (!sim) return;
+    if (firstPhysicsSyncRef.current) {
+      firstPhysicsSyncRef.current = false;
+      return;
+    }
 
-    const linkForce = sim.force("link") as ReturnType<typeof forceLink<SimNode, SimLink>> | undefined;
+    const linkForce = sim.force("link") as
+      | ReturnType<typeof forceLink<SimNode, SimLink>>
+      | undefined;
     if (linkForce) linkForce.distance(physics.linkDistance);
 
     const chargeForce = sim.force("charge") as ReturnType<typeof forceManyBody<SimNode>> | undefined;
@@ -459,15 +507,30 @@ export function OrganicGraphView({
 
     if (physics.paused) {
       sim.stop();
+      flushLivePositions();
     } else {
       sim.alpha(0.35).restart();
     }
-  }, [physics.paused, physics.chargeStrength, physics.linkDistance, physics.centerStrength]);
+  }, [
+    physics.paused,
+    physics.chargeStrength,
+    physics.linkDistance,
+    physics.centerStrength,
+    flushLivePositions,
+  ]);
 
-  // Cleanup simulation on unmount
+  // Flush coordinates & cleanup simulation on unmount (e.g. when switching to Canvas view)
   useEffect(() => {
     return () => {
       simRef.current?.stop();
+      const snapshot = new Map<string, Point>();
+      for (const [id, sn] of simNodesRef.current.entries()) {
+        liveGraphPositions.set(id, { x: sn.x, y: sn.y });
+        snapshot.set(id, { x: sn.x, y: sn.y });
+      }
+      if (snapshot.size > 0) {
+        useWorkspaceStore.getState().batchUpdateGraphPositions(snapshot);
+      }
     };
   }, []);
 
@@ -524,7 +587,7 @@ export function OrganicGraphView({
 
     const findEdgeAt = (world: Point): IdeaEdge | null => {
       const rp = renderPropsRef.current;
-      const threshold = 9 / Math.max(0.5, transformRef.current.k);
+      const threshold = 12 / Math.max(0.5, transformRef.current.k);
       let best: IdeaEdge | null = null;
       let bestDist = threshold;
 
@@ -599,7 +662,7 @@ export function OrganicGraphView({
         if (!startConnect) {
           hitNode.fx = hitNode.x;
           hitNode.fy = hitNode.y;
-          if (!physicsPausedRef.current) {
+          if (!physicsRef.current.paused) {
             simRef.current?.alphaTarget(0.28).restart();
           }
           setCursorStyle("grabbing");
@@ -628,6 +691,7 @@ export function OrganicGraphView({
           sn.y = world.y;
           sn.fx = world.x;
           sn.fy = world.y;
+          liveGraphPositions.set(sn.id, { x: sn.x, y: sn.y });
         }
         return;
       }
@@ -662,7 +726,7 @@ export function OrganicGraphView({
         const sn = simNodesRef.current.get(drag.nodeId);
         const idea = renderPropsRef.current.nodeMap.get(drag.nodeId);
 
-        if (!physicsPausedRef.current) {
+        if (!physicsRef.current.paused) {
           simRef.current?.alphaTarget(0);
         }
 
@@ -673,6 +737,7 @@ export function OrganicGraphView({
             sn.fy = null;
           }
           if (drag.moved) {
+            liveGraphPositions.set(sn.id, { x: sn.x, y: sn.y });
             updateNodeGraphPosition(drag.nodeId, { x: sn.x, y: sn.y }, shouldPin);
             if (e.altKey && !idea?.pinned) {
               showToast(`"${idea?.title}" fijado en posición`);
@@ -693,8 +758,6 @@ export function OrganicGraphView({
         } else if (!drag.moved) {
           selectNode(drag.nodeId);
         }
-      } else if (drag.mode === "none") {
-        // Click on edge or empty space (only if not panning)
       }
 
       dragStateRef.current = {
@@ -722,7 +785,7 @@ export function OrganicGraphView({
       }
       const world = screenToWorld(e.clientX, e.clientY);
       const hitNode = findNodeAt(world);
-      if (hitNode) return; // Handled in pointerUp
+      if (hitNode) return;
       const hitEdge = findEdgeAt(world);
       if (hitEdge) {
         selectEdge(hitEdge.id);
@@ -743,6 +806,7 @@ export function OrganicGraphView({
         title: "Nueva idea",
         graphPos: { x: Math.round(world.x), y: Math.round(world.y) },
         canvasPos: { x: Math.round(world.x * 1.7), y: Math.round(world.y * 1.5) },
+        autoFocusTitle: true,
       });
       showToast(`Creada "${created.title}"`);
     };
@@ -819,9 +883,10 @@ export function OrganicGraphView({
         const my = (s.y + target.y) / 2;
         const dx = target.x - s.x;
         const dy = target.y - s.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const cx = mx - (dy / len) * curve;
-        const cy = my + (dx / len) * curve;
+        const len = Math.hypot(dx, dy);
+        const safeLen = len || 1;
+        const cx = mx - (dy / safeLen) * curve;
+        const cy = my + (dx / safeLen) * curve;
 
         // Edge stroke
         ctx.save();
@@ -847,10 +912,10 @@ export function OrganicGraphView({
         ctx.setLineDash([]);
 
         // Directional arrowhead stopped nicely at target node's border
-        if (rel.directed) {
+        if (rel.directed && len > 2) {
           const targetDeg = rp.degreeMap.get(edge.target)?.total ?? 0;
           const targetRadius = getNodeRadius(targetDeg) + 4;
-          const tEnd = Math.max(0.1, 1 - targetRadius / Math.max(len, 1));
+          const tEnd = Math.max(0.1, 1 - targetRadius / safeLen);
           const tip = getQuadraticPoint(s.x, s.y, cx, cy, target.x, target.y, tEnd);
           const before = getQuadraticPoint(
             s.x,
@@ -885,7 +950,9 @@ export function OrganicGraphView({
           isHovered ||
           isImpacted ||
           (rp.showEdgeLabels === "always" && (!isDimming || highlighted)) ||
-          (rp.showEdgeLabels === "auto" && (highlighted || t.k >= 1.15) && (!isDimming || highlighted));
+          (rp.showEdgeLabels === "auto" &&
+            (highlighted || t.k >= 1.15) &&
+            (!isDimming || highlighted));
 
         if (shouldShowEdgeLabel) {
           const mid = getQuadraticPoint(s.x, s.y, cx, cy, target.x, target.y, 0.5);
@@ -931,7 +998,6 @@ export function OrganicGraphView({
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // Label preview
           const mx = (src.x + endPt.x) / 2;
           const my = (src.y + endPt.y) / 2;
           ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
@@ -969,13 +1035,17 @@ export function OrganicGraphView({
         const isHoverNeighbor = hoverNeighbors.has(node.id);
 
         const active =
-          isSelected || isHovered || isConnectTarget || isSearchMatch || isInImpact || isHoverNeighbor;
+          isSelected ||
+          isHovered ||
+          isConnectTarget ||
+          isSearchMatch ||
+          isInImpact ||
+          isHoverNeighbor;
         const alpha = isDimming ? (active ? 1 : 0.14) : 1;
 
         ctx.save();
         ctx.globalAlpha = alpha;
 
-        // Impact distance halo / origin pulse
         if (isSelected || isHovered || isConnectTarget || impactDist === 0) {
           const pulse = impactDist === 0 ? 4 + Math.sin(time * 0.005) * 2.5 : 5;
           const grad = ctx.createRadialGradient(sn.x, sn.y, r * 0.7, sn.x, sn.y, r + pulse + 9);
@@ -987,7 +1057,6 @@ export function OrganicGraphView({
           ctx.fill();
         }
 
-        // Hop distance crisp ring for impact analysis
         if (isInImpact && impactDist > 0) {
           ctx.beginPath();
           ctx.arc(sn.x, sn.y, r + 4.5, 0, Math.PI * 2);
@@ -1001,13 +1070,11 @@ export function OrganicGraphView({
           ctx.stroke();
         }
 
-        // Main node circle
         ctx.beginPath();
         ctx.arc(sn.x, sn.y, r, 0, Math.PI * 2);
         ctx.fillStyle = baseColor;
         ctx.fill();
 
-        // Crisp border
         ctx.lineWidth = isSelected || isConnectTarget ? 2.6 : isHovered ? 2 : 1.2;
         ctx.strokeStyle =
           isSelected || isConnectTarget
@@ -1017,13 +1084,11 @@ export function OrganicGraphView({
               : "rgba(15, 23, 42, 0.75)";
         ctx.stroke();
 
-        // Inner highlight sheen
         ctx.beginPath();
         ctx.arc(sn.x - r * 0.28, sn.y - r * 0.28, r * 0.26, 0, Math.PI * 2);
         ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
         ctx.fill();
 
-        // Pin indicator dot
         if (node.pinned) {
           ctx.beginPath();
           ctx.arc(sn.x + r * 0.72, sn.y - r * 0.72, 3.8, 0, Math.PI * 2);
@@ -1034,7 +1099,6 @@ export function OrganicGraphView({
           ctx.stroke();
         }
 
-        // Node title label
         const showTitle =
           isSelected ||
           isHovered ||
@@ -1090,6 +1154,10 @@ export function OrganicGraphView({
     updateNodeGraphPosition,
   ]);
 
+  const impactOrigin = impact
+    ? board.nodes.find((n) => n.id === impact.originId) ?? null
+    : null;
+
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#090b10]">
       <canvas
@@ -1098,9 +1166,31 @@ export function OrganicGraphView({
         style={{ cursor: cursorStyle }}
       />
 
+      {/* Active Focus Banner */}
+      {impact && impactOrigin ? (
+        <div className="pointer-events-auto absolute top-4 left-4 z-20 flex items-center gap-2 rounded-xl border border-violet-400/35 bg-[#121626]/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
+          <Compass className="h-3.5 w-3.5 text-violet-400" />
+          <span className="text-slate-300">
+            Foco: <strong className="text-white">{impactOrigin.title}</strong>
+          </span>
+          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+            {filters.focusDepth} {filters.focusDepth === 1 ? "salto" : "saltos"} ·{" "}
+            {Math.max(0, impact.distances.size - 1)} alcanzadas
+          </span>
+          <button
+            type="button"
+            onClick={() => updateFilters({ focusMode: false })}
+            title="Salir del Modo Foco"
+            className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
       {/* Empty state if filters hide all nodes */}
       {visibleNodes.length === 0 ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
           <div className="pointer-events-auto rounded-2xl border border-white/10 bg-[#11141d]/95 px-6 py-5 text-center shadow-2xl backdrop-blur">
             <p className="text-sm font-medium text-slate-200">
               No hay ideas visibles con los filtros actuales
@@ -1108,6 +1198,16 @@ export function OrganicGraphView({
             <p className="mt-1 text-xs text-slate-400">
               Probá limpiando los filtros o hacé doble clic para crear una nueva idea.
             </p>
+            {board.nodes.length > 0 ? (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-400"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Limpiar filtros
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}
