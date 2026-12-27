@@ -86,6 +86,7 @@ interface WorkspaceState {
   titleFocusNodeId: string | null;
   reheatCounter: number;
   compactCards: boolean;
+  showMiniMap: boolean;
 
   // Lifecycle
   hydrate: () => Promise<void>;
@@ -110,6 +111,7 @@ interface WorkspaceState {
   updatePhysics: (partial: Partial<PhysicsSettings>) => void;
   reheatGraph: () => void;
   setCompactCards: (compact: boolean) => void;
+  setShowMiniMap: (show: boolean) => void;
   updateFilters: (partial: Partial<FilterState>) => void;
   resetFilters: () => void;
 
@@ -265,6 +267,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   titleFocusNodeId: null,
   reheatCounter: 0,
   compactCards: false,
+  showMiniMap: true,
 
   hydrate: async () => {
     if (get().hydrated) return;
@@ -476,6 +479,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })),
 
   setCompactCards: (compactCards) => set({ compactCards }),
+
+  setShowMiniMap: (showMiniMap) => set({ showMiniMap }),
 
   updateFilters: (partial) =>
     set((state) => ({ filters: { ...state.filters, ...partial } })),

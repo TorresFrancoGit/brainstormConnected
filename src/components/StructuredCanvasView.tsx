@@ -19,6 +19,7 @@ import {
   ArrowRightLeft,
   Compass,
   LayoutGrid,
+  Map as MapIcon,
   Maximize2,
   Minimize2,
   Plus,
@@ -70,6 +71,7 @@ function StructuredCanvasInner({
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
   const filters = useWorkspaceStore((s) => s.filters);
   const compactCards = useWorkspaceStore((s) => s.compactCards);
+  const showMiniMap = useWorkspaceStore((s) => s.showMiniMap);
   const focusRequestCounter = useWorkspaceStore((s) => s.focusRequestCounter);
   const focusRequestNodeId = useWorkspaceStore((s) => s.focusRequestNodeId);
 
@@ -82,6 +84,7 @@ function StructuredCanvasInner({
   const syncGraphToCanvas = useWorkspaceStore((s) => s.syncGraphToCanvas);
   const autoArrangeCanvas = useWorkspaceStore((s) => s.autoArrangeCanvas);
   const setCompactCards = useWorkspaceStore((s) => s.setCompactCards);
+  const setShowMiniMap = useWorkspaceStore((s) => s.setShowMiniMap);
   const updateFilters = useWorkspaceStore((s) => s.updateFilters);
   const resetFilters = useWorkspaceStore((s) => s.resetFilters);
   const showToast = useWorkspaceStore((s) => s.showToast);
@@ -358,16 +361,18 @@ function StructuredCanvasInner({
           color="rgba(148, 163, 184, 0.16)"
         />
         <Controls position="bottom-left" showInteractive={false} />
-        <MiniMap
-          position="bottom-right"
-          pannable
-          zoomable
-          nodeColor={(n) => {
-            const d = n.data as IdeaCardFlowNode["data"] | undefined;
-            return d?.featured ? "#f59e0b" : d?.accentColor ?? "#8b5cf6";
-          }}
-          maskColor="rgba(9, 11, 16, 0.72)"
-        />
+        {showMiniMap ? (
+          <MiniMap
+            position="bottom-right"
+            pannable
+            zoomable
+            nodeColor={(n) => {
+              const d = n.data as IdeaCardFlowNode["data"] | undefined;
+              return d?.featured ? "#f59e0b" : d?.accentColor ?? "#8b5cf6";
+            }}
+            maskColor="rgba(9, 11, 16, 0.72)"
+          />
+        ) : null}
       </ReactFlow>
 
       {/* Top-left floating badges */}
@@ -460,6 +465,21 @@ function StructuredCanvasInner({
               <Minimize2 className="h-3.5 w-3.5" />
             )}
             <span>{compactCards ? "Detalladas" : "Compactas"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowMiniMap(!showMiniMap)}
+            title={showMiniMap ? "Ocultar minimapa" : "Mostrar minimapa"}
+            aria-pressed={showMiniMap}
+            className={cn(
+              "flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition",
+              showMiniMap
+                ? "bg-white/10 text-slate-100 hover:bg-white/15"
+                : "text-slate-400 hover:bg-white/10 hover:text-white"
+            )}
+          >
+            <MapIcon className="h-3.5 w-3.5" />
+            <span>Minimapa</span>
           </button>
           <button
             type="button"
