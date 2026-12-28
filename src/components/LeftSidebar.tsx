@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import {
+  Activity,
   ArrowRightLeft,
   Compass,
   Filter,
@@ -16,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type { Board, ImpactAnalysis, ImpactDirection } from "@/types/graph";
+import type { BoardDiagnostics } from "@/lib/graph-analysis";
 import { buildDegreeMap } from "@/lib/graph-utils";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
@@ -26,7 +28,9 @@ interface LeftSidebarProps {
   visibleNodeCount: number;
   visibleEdgeCount: number;
   impact: ImpactAnalysis | null;
+  diagnostics: BoardDiagnostics;
   onOpenSchemaModal: (tab: SchemaModalTab) => void;
+  onOpenDiagnosticsModal: () => void;
 }
 
 export function LeftSidebar({
@@ -34,7 +38,9 @@ export function LeftSidebar({
   visibleNodeCount,
   visibleEdgeCount,
   impact,
+  diagnostics,
   onOpenSchemaModal,
+  onOpenDiagnosticsModal,
 }: LeftSidebarProps) {
   const viewMode = useWorkspaceStore((s) => s.viewMode);
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
@@ -565,15 +571,53 @@ export function LeftSidebar({
         ) : null}
       </div>
 
-      {/* Footer stats bar */}
-      <div className="flex items-center justify-between border-t border-white/[0.08] bg-[#0b0e15] px-3.5 py-2.5 text-[11px] text-slate-400">
-        <span>
-          <strong className="font-mono text-slate-200">{visibleNodeCount}</strong>/{board.nodes.length}{" "}
-          ideas
-        </span>
-        <span>
-          <strong className="font-mono text-slate-200">{visibleEdgeCount}</strong> enlaces
-        </span>
+      {/* Compact Diagnostics entry + Footer stats bar */}
+      <div className="border-t border-white/[0.08] bg-[#0b0e15] p-2.5">
+        <button
+          type="button"
+          onClick={onOpenDiagnosticsModal}
+          className="flex w-full items-center justify-between rounded-lg border border-white/[0.08] bg-[#121623] px-2.5 py-2 text-left transition hover:border-violet-400/40 hover:bg-[#171c2c]"
+        >
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+            <Activity className="h-3.5 w-3.5 text-violet-400" />
+            Diagnóstico
+          </span>
+          <span className="flex items-center gap-1 font-mono text-[10px]">
+            {diagnostics.blockedNodes.length > 0 ? (
+              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-300" title="Bloqueos">
+                {diagnostics.blockedNodes.length}!
+              </span>
+            ) : null}
+            {diagnostics.directedCycles.length > 0 ? (
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300" title="Ciclos">
+                {diagnostics.directedCycles.length}↻
+              </span>
+            ) : null}
+            {diagnostics.missingLinkSuggestions.length > 0 ? (
+              <span
+                className="rounded bg-violet-500/20 px-1.5 py-0.5 text-violet-200"
+                title="Enlaces sugeridos"
+              >
+                +{diagnostics.missingLinkSuggestions.length}
+              </span>
+            ) : null}
+            {diagnostics.blockedNodes.length === 0 &&
+            diagnostics.directedCycles.length === 0 &&
+            diagnostics.missingLinkSuggestions.length === 0 ? (
+              <span className="text-emerald-400">OK</span>
+            ) : null}
+          </span>
+        </button>
+
+        <div className="mt-2 flex items-center justify-between px-1 text-[11px] text-slate-400">
+          <span>
+            <strong className="font-mono text-slate-200">{visibleNodeCount}</strong>/{board.nodes.length}{" "}
+            ideas
+          </span>
+          <span>
+            <strong className="font-mono text-slate-200">{visibleEdgeCount}</strong> enlaces
+          </span>
+        </div>
       </div>
     </aside>
   );

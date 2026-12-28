@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRight, Plus, Search, Sparkles, Star, X } from "lucide-react";
 import type { Board } from "@/types/graph";
 import { resolveNodeColor } from "@/lib/graph-utils";
@@ -22,37 +22,41 @@ export function QuickCaptureModal({
   visibleNodeIds,
   onClose,
 }: QuickCaptureModalProps) {
-  const [tab, setTab] = useState<"capture" | "jump">(initialTab);
-  const [title, setTitle] = useState("");
-  const [notes, setNotes] = useState("");
-  const [featured, setFeatured] = useState(false);
-  const [tagId, setTagId] = useState<string>("");
-  const [connectToId, setConnectToId] = useState<string>("");
-  const [relationTypeId, setRelationTypeId] = useState<string>(
-    board.relationTypes[0]?.id ?? "rel_related"
+  if (!open) return null;
+  return (
+    <QuickCaptureModalContent
+      key={initialTab}
+      initialTab={initialTab}
+      board={board}
+      visibleNodeIds={visibleNodeIds}
+      onClose={onClose}
+    />
   );
-  const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
+}
 
+function QuickCaptureModalContent({
+  initialTab,
+  board,
+  visibleNodeIds,
+  onClose,
+}: Omit<QuickCaptureModalProps, "open">) {
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const defaultRelationTypeId = useWorkspaceStore((s) => s.defaultRelationTypeId);
   const addNode = useWorkspaceStore((s) => s.addNode);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const showToast = useWorkspaceStore((s) => s.showToast);
 
-  useEffect(() => {
-    if (open) {
-      setTab(initialTab);
-      setTitle("");
-      setNotes("");
-      setFeatured(false);
-      setTagId("");
-      setConnectToId(selectedNodeId ?? "");
-      setRelationTypeId(defaultRelationTypeId || board.relationTypes[0]?.id || "rel_related");
-      setQuery("");
-      setActiveIndex(0);
-    }
-  }, [open, initialTab, selectedNodeId, defaultRelationTypeId, board.relationTypes]);
+  const [tab, setTab] = useState<"capture" | "jump">(initialTab);
+  const [title, setTitle] = useState("");
+  const [notes, setNotes] = useState("");
+  const [featured, setFeatured] = useState(false);
+  const [tagId, setTagId] = useState<string>("");
+  const [connectToId, setConnectToId] = useState<string>(selectedNodeId ?? "");
+  const [relationTypeId, setRelationTypeId] = useState<string>(
+    defaultRelationTypeId || board.relationTypes[0]?.id || "rel_related"
+  );
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const tagMap = useMemo(() => new Map(board.tags.map((t) => [t.id, t])), [board.tags]);
 
@@ -65,12 +69,6 @@ export function QuickCaptureModal({
       )
       .slice(0, 14);
   }, [board.nodes, query]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query, tab]);
-
-  if (!open) return null;
 
   const handleCapture = (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,7 +107,10 @@ export function QuickCaptureModal({
           <div className="flex items-center gap-1 rounded-lg bg-[#0a0d14] p-1">
             <button
               type="button"
-              onClick={() => setTab("capture")}
+              onClick={() => {
+                setTab("capture");
+                setActiveIndex(0);
+              }}
               className={cn(
                 "flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition",
                 tab === "capture"
@@ -122,7 +123,10 @@ export function QuickCaptureModal({
             </button>
             <button
               type="button"
-              onClick={() => setTab("jump")}
+              onClick={() => {
+                setTab("jump");
+                setActiveIndex(0);
+              }}
               className={cn(
                 "flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition",
                 tab === "jump"
@@ -273,7 +277,10 @@ export function QuickCaptureModal({
                 autoFocus
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIndex(0);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown" && filteredNodes.length > 0) {
                     e.preventDefault();

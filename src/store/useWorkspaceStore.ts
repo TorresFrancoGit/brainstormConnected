@@ -69,6 +69,7 @@ interface WorkspaceState {
   hydrated: boolean;
   boards: Board[];
   activeBoardId: string;
+  sharedPreviewBoard: Board | null;
   viewMode: ViewMode;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
@@ -99,6 +100,9 @@ interface WorkspaceState {
   deleteBoard: (boardId: string) => void;
   importBoard: (board: Board) => void;
   restoreDemoBoards: () => void;
+  openSharedPreview: (board: Board) => void;
+  saveSharedPreviewToWorkspace: () => void;
+  exitSharedPreview: () => void;
 
   // View & UI
   setViewMode: (mode: ViewMode) => void;
@@ -195,7 +199,12 @@ function schedulePersist(boards: Board[], activeBoardId: string) {
   }, 320);
 }
 
-function getActiveBoard(state: { boards: Board[]; activeBoardId: string }): Board {
+function getActiveBoard(state: {
+  boards: Board[];
+  activeBoardId: string;
+  sharedPreviewBoard?: Board | null;
+}): Board {
+  if (state.sharedPreviewBoard) return state.sharedPreviewBoard;
   return state.boards.find((b) => b.id === state.activeBoardId) ?? state.boards[0];
 }
 
@@ -221,6 +230,27 @@ function replaceActiveBoard(
     ...updater(current),
     updatedAt: new Date().toISOString(),
   };
+
+  // Shared preview mode stays 100% isolated in memory and NEVER mutates IndexedDB/localStorage!
+  if (state.sharedPreviewBoard) {
+    if (!recordHistory) {
+      return { sharedPreviewBoard: nextBoard };
+    }
+    const now = Date.now();
+    if (coalesceKey && lastHistoryKey === coalesceKey && now - lastHistoryTime < HISTORY_COALESCE_MS) {
+      lastHistoryTime = now;
+      return { sharedPreviewBoard: nextBoard, future: [] };
+    }
+    lastHistoryKey = coalesceKey ?? null;
+    lastHistoryTime = now;
+    const nextPast = [...state.past, structuredClone(current)].slice(-MAX_HISTORY);
+    return {
+      sharedPreviewBoard: nextBoard,
+      past: nextPast,
+      future: [],
+    };
+  }
+
   const nextBoards = state.boards.map((b) => (b.id === current.id ? nextBoard : b));
   schedulePersist(nextBoards, state.activeBoardId);
 
@@ -250,6 +280,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   hydrated: false,
   boards: initialSeed.boards,
   activeBoardId: initialSeed.activeBoardId,
+  sharedPreviewBoard: null,
   viewMode: "graph",
   selectedNodeId: null,
   selectedEdgeId: null,
@@ -304,6 +335,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     schedulePersist(get().boards, boardId);
     set({
       activeBoardId: boardId,
+      sharedPreviewBoard: null,
       selectedNodeId: null,
       selectedEdgeId: null,
       hoveredNodeId: null,
@@ -323,6 +355,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       boards: nextBoards,
       activeBoardId: board.id,
+      sharedPreviewBoard: null,
       selectedNodeId: board.nodes[0]?.id ?? null,
       selectedEdgeId: null,
       filters: DEFAULT_FILTERS,
@@ -336,6 +369,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   renameBoard: (boardId, name, description) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    const shared = get().sharedPreviewBoard;
+    if (shared && shared.id === boardId) {
+      set({
+        sharedPreviewBoard: {
+          ...shared,
+          name: trimmed,
+          description: description !== undefined ? description : shared.description,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      return;
+    }
     const nextBoards = get().boards.map((b) =>
       b.id === boardId
         ? {
@@ -388,6 +433,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       boards: nextBoards,
       activeBoardId: cloned.id,
+      sharedPreviewBoard: null,
       selectedNodeId: null,
       selectedEdgeId: null,
       filters: DEFAULT_FILTERS,
@@ -412,6 +458,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       boards: nextBoards,
       activeBoardId: nextActive,
+      sharedPreviewBoard: null,
       selectedNodeId: null,
       selectedEdgeId: null,
       filters: DEFAULT_FILTERS,
@@ -424,6 +471,72 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ? "Ejemplos restaurados (tus tableros propios se conservaron)"
         : "Ejemplos iniciales restaurados"
     );
+  },
+
+  openSharedPreview: (board) => {
+    resetCoalesceWindow();
+    const sanitized = sanitizeBoard(board);
+    set({
+      sharedPreviewBoard: sanitized,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      hoveredNodeId: null,
+      connectMode: false,
+      filters: DEFAULT_FILTERS,
+      past: [],
+      future: [],
+      defaultRelationTypeId: pickDefaultRelId(sanitized),
+    });
+  },
+
+  saveSharedPreviewToWorkspace: () => {
+    const shared = get().sharedPreviewBoard;
+    if (!shared) return;
+    resetCoalesceWindow();
+    const now = new Date().toISOString();
+    const existingNames = new Set(get().boards.map((b) => b.name.toLowerCase()));
+    const copyName = existingNames.has(shared.name.toLowerCase())
+      ? `${shared.name} (Copia)`
+      : shared.name;
+    const savedBoard: Board = {
+      ...structuredClone(shared),
+      id: createId("board"),
+      name: copyName,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextBoards = [...get().boards, savedBoard];
+    schedulePersist(nextBoards, savedBoard.id);
+    set({
+      boards: nextBoards,
+      activeBoardId: savedBoard.id,
+      sharedPreviewBoard: null,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      filters: DEFAULT_FILTERS,
+      past: [],
+      future: [],
+      defaultRelationTypeId: pickDefaultRelId(savedBoard),
+    });
+    get().showToast(`Copia "${savedBoard.name}" guardada en tus tableros`);
+  },
+
+  exitSharedPreview: () => {
+    resetCoalesceWindow();
+    const { boards, activeBoardId } = get();
+    const ownActive = boards.find((b) => b.id === activeBoardId) ?? boards[0];
+    set({
+      sharedPreviewBoard: null,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      hoveredNodeId: null,
+      connectMode: false,
+      filters: DEFAULT_FILTERS,
+      past: [],
+      future: [],
+      defaultRelationTypeId: pickDefaultRelId(ownActive),
+    });
+    get().showToast("Volviste a tus tableros");
   },
 
   setViewMode: (viewMode) => set({ viewMode, connectMode: false }),
@@ -991,11 +1104,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   undo: () => {
-    const { past, future, boards, activeBoardId, selectedNodeId, selectedEdgeId, defaultRelationTypeId } = get();
+    const {
+      past,
+      future,
+      boards,
+      activeBoardId,
+      sharedPreviewBoard,
+      selectedNodeId,
+      selectedEdgeId,
+      defaultRelationTypeId,
+    } = get();
     if (past.length === 0) return;
     resetCoalesceWindow();
     const previous = past[past.length - 1];
-    const current = getActiveBoard({ boards, activeBoardId });
+    const current = getActiveBoard({ boards, activeBoardId, sharedPreviewBoard });
+    if (sharedPreviewBoard) {
+      set({
+        sharedPreviewBoard: previous,
+        past: past.slice(0, -1),
+        future: [structuredClone(current), ...future].slice(0, MAX_HISTORY),
+        selectedNodeId:
+          selectedNodeId && previous.nodes.some((n) => n.id === selectedNodeId)
+            ? selectedNodeId
+            : null,
+        selectedEdgeId:
+          selectedEdgeId && previous.edges.some((e) => e.id === selectedEdgeId)
+            ? selectedEdgeId
+            : null,
+        defaultRelationTypeId: pickDefaultRelId(previous, defaultRelationTypeId),
+      });
+      return;
+    }
     const nextBoards = boards.map((b) => (b.id === activeBoardId ? previous : b));
     schedulePersist(nextBoards, activeBoardId);
     set({
@@ -1015,11 +1154,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   redo: () => {
-    const { past, future, boards, activeBoardId, selectedNodeId, selectedEdgeId, defaultRelationTypeId } = get();
+    const {
+      past,
+      future,
+      boards,
+      activeBoardId,
+      sharedPreviewBoard,
+      selectedNodeId,
+      selectedEdgeId,
+      defaultRelationTypeId,
+    } = get();
     if (future.length === 0) return;
     resetCoalesceWindow();
     const next = future[0];
-    const current = getActiveBoard({ boards, activeBoardId });
+    const current = getActiveBoard({ boards, activeBoardId, sharedPreviewBoard });
+    if (sharedPreviewBoard) {
+      set({
+        sharedPreviewBoard: next,
+        past: [...past, structuredClone(current)].slice(-MAX_HISTORY),
+        future: future.slice(1),
+        selectedNodeId:
+          selectedNodeId && next.nodes.some((n) => n.id === selectedNodeId)
+            ? selectedNodeId
+            : null,
+        selectedEdgeId:
+          selectedEdgeId && next.edges.some((e) => e.id === selectedEdgeId)
+            ? selectedEdgeId
+            : null,
+        defaultRelationTypeId: pickDefaultRelId(next, defaultRelationTypeId),
+      });
+      return;
+    }
     const nextBoards = boards.map((b) => (b.id === activeBoardId ? next : b));
     schedulePersist(nextBoards, activeBoardId);
     set({
@@ -1040,5 +1205,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 }));
 
 export function selectActiveBoard(state: WorkspaceState): Board {
+  if (state.sharedPreviewBoard) return state.sharedPreviewBoard;
   return state.boards.find((b) => b.id === state.activeBoardId) ?? state.boards[0];
 }

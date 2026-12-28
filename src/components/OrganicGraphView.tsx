@@ -89,8 +89,6 @@ interface RenderPropsRef {
   impact: ImpactAnalysis | null;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
-  hoveredNodeId: string | null;
-  hoveredEdgeId: string | null;
   showLabels: "auto" | "always" | "hover";
   showEdgeLabels: "auto" | "always" | "hover";
   defaultRelColor: string;
@@ -383,9 +381,7 @@ export function OrganicGraphView({
   });
 
   const connectModeRef = useRef(connectMode);
-  connectModeRef.current = connectMode;
   const physicsRef = useRef(physics);
-  physicsRef.current = physics;
 
   const renderPropsRef = useRef<RenderPropsRef>({
     nodes: visibleNodes,
@@ -399,8 +395,6 @@ export function OrganicGraphView({
     impact,
     selectedNodeId,
     selectedEdgeId,
-    hoveredNodeId: null,
-    hoveredEdgeId: null,
     showLabels: physics.showLabels,
     showEdgeLabels: physics.showEdgeLabels,
     defaultRelColor: defaultRel?.color ?? "#8b5cf6",
@@ -409,9 +403,33 @@ export function OrganicGraphView({
     linkDistance: physics.linkDistance,
   });
 
-  renderPropsRef.current = {
-    nodes: visibleNodes,
-    edges: visibleEdges,
+  useEffect(() => {
+    connectModeRef.current = connectMode;
+    physicsRef.current = physics;
+    renderPropsRef.current = {
+      nodes: visibleNodes,
+      edges: visibleEdges,
+      nodeMap,
+      tagMap,
+      relationMap,
+      degreeMap,
+      centralityMap,
+      matchingSearchIds,
+      impact,
+      selectedNodeId,
+      selectedEdgeId,
+      showLabels: physics.showLabels,
+      showEdgeLabels: physics.showEdgeLabels,
+      defaultRelColor: defaultRel?.color ?? "#8b5cf6",
+      defaultRelLabel: defaultRel?.label ?? "Relacionado",
+      hasFeatured,
+      linkDistance: physics.linkDistance,
+    };
+  }, [
+    connectMode,
+    physics,
+    visibleNodes,
+    visibleEdges,
     nodeMap,
     tagMap,
     relationMap,
@@ -421,15 +439,10 @@ export function OrganicGraphView({
     impact,
     selectedNodeId,
     selectedEdgeId,
-    hoveredNodeId: hoveredNodeRef.current,
-    hoveredEdgeId: hoveredEdgeRef.current,
-    showLabels: physics.showLabels,
-    showEdgeLabels: physics.showEdgeLabels,
-    defaultRelColor: defaultRel?.color ?? "#8b5cf6",
-    defaultRelLabel: defaultRel?.label ?? "Relacionado",
+    defaultRel?.color,
+    defaultRel?.label,
     hasFeatured,
-    linkDistance: physics.linkDistance,
-  };
+  ]);
 
   // Precompute curvature offsets for parallel edges between same pair
   const edgeCurveMapRef = useRef<Map<string, number>>(new Map());

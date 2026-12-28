@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import {
+  Activity,
   Check,
   ChevronDown,
   Download,
@@ -15,6 +16,7 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  Share2,
   SlidersHorizontal,
   Trash2,
   Undo2,
@@ -22,7 +24,9 @@ import {
   X,
 } from "lucide-react";
 import type { Board } from "@/types/graph";
-import { exportBoardAsJson, parseImportedBoardJson } from "@/lib/storage";
+import { liveGraphPositions } from "@/lib/live-graph-positions";
+import { encodeBoardToShareUrl } from "@/lib/share";
+import { parseImportedBoardJson } from "@/lib/storage";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { cn } from "@/lib/cn";
 import type { SchemaModalTab } from "./ManageSchemaModal";
@@ -31,20 +35,26 @@ interface TopBarProps {
   board: Board;
   leftOpen: boolean;
   rightOpen: boolean;
+  diagnosticsAlertCount: number;
   onToggleLeft: () => void;
   onToggleRight: () => void;
   onOpenQuickCapture: (tab: "capture" | "jump") => void;
   onOpenSchemaModal: (tab?: SchemaModalTab) => void;
+  onOpenExportModal: () => void;
+  onOpenDiagnosticsModal: () => void;
 }
 
 export function TopBar({
   board,
   leftOpen,
   rightOpen,
+  diagnosticsAlertCount,
   onToggleLeft,
   onToggleRight,
   onOpenQuickCapture,
   onOpenSchemaModal,
+  onOpenExportModal,
+  onOpenDiagnosticsModal,
 }: TopBarProps) {
   const boards = useWorkspaceStore((s) => s.boards);
   const viewMode = useWorkspaceStore((s) => s.viewMode);
@@ -70,6 +80,7 @@ export function TopBar({
   const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeRel =
@@ -102,13 +113,62 @@ export function TopBar({
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const parsed = parseImportedBoardJson(text);
+    const parsed = parseImportedBoardJson(text, file.name);
     if (parsed) {
       importBoard(parsed);
     } else {
-      showToast("Archivo JSON no válido para Brainstorm Connected");
+      showToast("Archivo no válido (se aceptan .json de Brainstorm o .canvas de Obsidian)");
     }
     e.target.value = "";
+  };
+
+  const handleShareBoard = async () => {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      // Snapshot latest live graph positions into the shared board copy
+      const snapshotBoard: Board = {
+        ...board,
+        nodes: board.nodes.map((n) => {
+          const live = liveGraphPositions.get(n.id);
+          return live
+            ? { ...n, graphPos: { x: Math.round(live.x), y: Math.round(live.y) } }
+            : n;
+        }),
+      };
+      const result = await encodeBoardToShareUrl(snapshotBoard);
+      if (!result.ok) {
+        showToast(result.error ?? "El tablero excede el límite seguro para enlace");
+        return;
+      }
+
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(result.url);
+        copied = true;
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = result.url;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      }
+
+      if (result.warning) {
+        showToast(copied ? `Enlace copiado · ${result.warning}` : result.warning);
+      } else {
+        showToast(
+          copied
+            ? "Enlace de vista previa copiado al portapapeles"
+            : "No se pudo copiar el enlace al portapapeles"
+        );
+      }
+    } finally {
+      setSharing(false);
+    }
   };
 
   return (
@@ -462,6 +522,17 @@ export function TopBar({
           </button>
           <button
             type="button"
+            onClick={onOpenDiagnosticsModal}
+            title="Análisis y diagnóstico del grafo"
+            className="relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            {diagnosticsAlertCount > 0 ? (
+              <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-400" />
+            ) : null}
+          </button>
+          <button
+            type="button"
             onClick={() => onOpenSchemaModal("tags")}
             title="Personalizar etiquetas y tipos de relación"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
@@ -470,19 +541,26 @@ export function TopBar({
           </button>
           <button
             type="button"
-            onClick={() => {
-              exportBoardAsJson(board);
-              showToast("Tablero exportado a JSON");
-            }}
-            title="Exportar tablero (.json)"
-            className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white md:flex"
+            disabled={sharing}
+            onClick={() => void handleShareBoard()}
+            title="Compartir tablero por enlace comprimido"
+            className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 transition hover:bg-white/[0.06] hover:text-white disabled:opacity-50"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Compartir</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenExportModal}
+            title="Exportar tablero (PNG, Obsidian .canvas, Mermaid, Markdown, JSON)"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
           >
             <Download className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            title="Importar tablero (.json)"
+            title="Importar tablero (.json o Obsidian .canvas)"
             className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.06] hover:text-white md:flex"
           >
             <Upload className="h-3.5 w-3.5" />
@@ -490,7 +568,7 @@ export function TopBar({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,.canvas,application/json"
             onChange={handleImportFile}
             className="hidden"
           />

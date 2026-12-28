@@ -34,6 +34,26 @@ export function ManageSchemaModal({
   board,
   onClose,
 }: ManageSchemaModalProps) {
+  if (!open) return null;
+  return (
+    <ManageSchemaModalContent
+      key={initialTab}
+      initialTab={initialTab}
+      board={board}
+      onClose={onClose}
+    />
+  );
+}
+
+function ManageSchemaModalContent({
+  initialTab,
+  board,
+  onClose,
+}: {
+  initialTab: SchemaModalTab;
+  board: Board;
+  onClose: () => void;
+}) {
   const [tab, setTab] = useState<SchemaModalTab>(initialTab);
 
   // Create new Tag state
@@ -70,19 +90,8 @@ export function ManageSchemaModal({
   const deleteRelationType = useWorkspaceStore((s) => s.deleteRelationType);
   const showToast = useWorkspaceStore((s) => s.showToast);
 
-  useEffect(() => {
-    if (open) {
-      setTab(initialTab);
-      setEditingTagId(null);
-      setConfirmDeleteTagId(null);
-      setEditingRelId(null);
-      setConfirmDeleteRelId(null);
-    }
-  }, [open, initialTab]);
-
   // Intercept Escape to cancel active inline edit before closing modal
   useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (editingTagId || editingRelId || confirmDeleteTagId || confirmDeleteRelId) {
@@ -95,7 +104,7 @@ export function ManageSchemaModal({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, editingTagId, editingRelId, confirmDeleteTagId, confirmDeleteRelId]);
+  }, [editingTagId, editingRelId, confirmDeleteTagId, confirmDeleteRelId]);
 
   const usageCounts = useMemo(() => {
     const tagUsage = new Map<string, number>();
@@ -110,8 +119,6 @@ export function ManageSchemaModal({
     }
     return { tagUsage, relUsage };
   }, [board.nodes, board.edges]);
-
-  if (!open) return null;
 
   // Tag handlers
   const startEditTag = (tag: TagDefinition) => {

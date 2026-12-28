@@ -1,10 +1,27 @@
-import type { Board, IdeaEdge, IdeaNode, WorkspaceDocument } from "@/types/graph";
+import type {
+  Board,
+  IdeaEdge,
+  IdeaNode,
+  RelationType,
+  TagDefinition,
+  WorkspaceDocument,
+} from "@/types/graph";
+import { createId } from "./graph-utils";
 import { DEFAULT_RELATION_TYPES } from "./seed-data";
 
 const DB_NAME = "brainstorm-connected-db";
 const STORE_NAME = "workspace";
 const RECORD_KEY = "workspace:v1";
 const LOCAL_STORAGE_KEY = "brainstorm-connected:v1";
+
+const OBSIDIAN_PRESET_COLORS: Record<string, string> = {
+  "1": "#f43f5e", // red
+  "2": "#f97316", // orange
+  "3": "#f59e0b", // yellow
+  "4": "#10b981", // green
+  "5": "#06b6d4", // cyan
+  "6": "#8b5cf6", // purple
+};
 
 /**
  * Clean persistence contract so Phase 2 (Cloud Postgres / API sync) can swap in
@@ -166,6 +183,236 @@ export function isValidBoard(data: unknown): data is Board {
   );
 }
 
+interface RawCanvasNode {
+  id?: unknown;
+  type?: unknown;
+  text?: unknown;
+  file?: unknown;
+  url?: unknown;
+  label?: unknown;
+  x?: unknown;
+  y?: unknown;
+  color?: unknown;
+}
+
+interface RawCanvasEdge {
+  id?: unknown;
+  fromNode?: unknown;
+  toNode?: unknown;
+  toEnd?: unknown;
+  color?: unknown;
+  label?: unknown;
+}
+
+function isObsidianCanvasData(data: unknown): data is { nodes: RawCanvasNode[]; edges?: RawCanvasEdge[] } {
+  if (!data || typeof data !== "object") return false;
+  const candidate = data as { nodes?: unknown; edges?: unknown };
+  if (!Array.isArray(candidate.nodes)) return false;
+  if (candidate.edges !== undefined && !Array.isArray(candidate.edges)) return false;
+
+  const hasCanvasNode = candidate.nodes.some((n) => {
+    if (!n || typeof n !== "object") return false;
+    const node = n as RawCanvasNode;
+    return (
+      typeof node.x === "number" &&
+      typeof node.y === "number" &&
+      (typeof node.text === "string" ||
+        typeof node.file === "string" ||
+        typeof node.url === "string" ||
+        node.type === "text" ||
+        node.type === "file" ||
+        node.type === "link" ||
+        node.type === "group")
+    );
+  });
+
+  const hasCanvasEdge =
+    Array.isArray(candidate.edges) &&
+    candidate.edges.some((e) => {
+      if (!e || typeof e !== "object") return false;
+      const edge = e as RawCanvasEdge;
+      return typeof edge.fromNode === "string" && typeof edge.toNode === "string";
+    });
+
+  return hasCanvasNode || hasCanvasEdge || (candidate.nodes.length === 0 && Array.isArray(candidate.edges));
+}
+
+function normalizeObsidianColor(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed in OBSIDIAN_PRESET_COLORS) {
+    return OBSIDIAN_PRESET_COLORS[trimmed];
+  }
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function parseObsidianCanvasToBoard(
+  data: { nodes: RawCanvasNode[]; edges?: RawCanvasEdge[] },
+  sourceFilename?: string
+): Board {
+  const now = new Date().toISOString();
+  const relationTypes: RelationType[] = structuredClone(DEFAULT_RELATION_TYPES);
+  const relByLabel = new Map(relationTypes.map((r) => [r.label.toLowerCase(), r]));
+  const tagByName = new Map<string, TagDefinition>();
+  const tags: TagDefinition[] = [];
+  const nodes: IdeaNode[] = [];
+
+  const ensureTag = (rawName: string, colorHint?: string): string => {
+    const clean = rawName.replace(/^#/, "").replace(/-/g, " ").trim();
+    const key = clean.toLowerCase();
+    const existing = tagByName.get(key);
+    if (existing) return existing.id;
+    const tag: TagDefinition = {
+      id: createId("tag"),
+      name: clean,
+      color: colorHint ?? "#8b5cf6",
+    };
+    tagByName.set(key, tag);
+    tags.push(tag);
+    return tag.id;
+  };
+
+  for (const rawNode of data.nodes) {
+    if (!rawNode || typeof rawNode.id !== "string") continue;
+    const x = typeof rawNode.x === "number" && Number.isFinite(rawNode.x) ? Math.round(rawNode.x) : 0;
+    const y = typeof rawNode.y === "number" && Number.isFinite(rawNode.y) ? Math.round(rawNode.y) : 0;
+    const color = normalizeObsidianColor(rawNode.color);
+
+    let title = "Idea importada";
+    let notes = "";
+    let featured = false;
+    const tagIds: string[] = [];
+
+    if (rawNode.type === "file" && typeof rawNode.file === "string") {
+      const basename = rawNode.file.split(/[\\/]/).pop() ?? rawNode.file;
+      title = basename.replace(/\.md$/i, "").trim() || rawNode.file;
+      notes = `Archivo Obsidian: \`${rawNode.file}\``;
+    } else if (rawNode.type === "link" && typeof rawNode.url === "string") {
+      try {
+        title = new URL(rawNode.url).hostname.replace(/^www\./, "");
+      } catch {
+        title = rawNode.url.slice(0, 40);
+      }
+      notes = rawNode.url;
+    } else if (rawNode.type === "group") {
+      if (typeof rawNode.label !== "string" || !rawNode.label.trim()) {
+        continue; // Skip unlabeled Obsidian group boxes
+      }
+      title = rawNode.label.trim();
+      featured = true;
+    } else if (typeof rawNode.text === "string") {
+      const rawLines = rawNode.text.trim().split(/\r?\n/);
+      const firstLine = (rawLines[0] ?? "").trim();
+      const headingMatch = firstLine.match(/^#{1,6}\s+(.+)$/);
+      if (headingMatch) {
+        const headingText = headingMatch[1].trim();
+        if (headingText.startsWith("★ ")) {
+          featured = true;
+          title = headingText.slice(2).trim();
+        } else {
+          title = headingText;
+        }
+        rawLines.shift();
+      } else if (firstLine) {
+        title = firstLine.slice(0, 72);
+        rawLines.shift();
+      }
+
+      // Extract trailing hashtag-only line (e.g. "#Economía #Balance") into Brainstorm Connected tags
+      const remaining = rawLines.join("\n").trim().split(/\r?\n/);
+      const lastLine = remaining[remaining.length - 1]?.trim() ?? "";
+      if (lastLine && /^(#[\p{L}\p{N}_-]+(\s+|$))+$/u.test(lastLine)) {
+        const found = lastLine.match(/#[\p{L}\p{N}_-]+/gu) ?? [];
+        for (const token of found) {
+          tagIds.push(ensureTag(token, color));
+        }
+        remaining.pop();
+      }
+
+      notes = remaining.join("\n").trim();
+    }
+
+    nodes.push({
+      id: rawNode.id,
+      title: title || "Idea importada",
+      notes,
+      tagIds,
+      status: "idea",
+      color: tagIds.length === 0 ? color : undefined,
+      featured,
+      canvasPos: { x, y },
+      graphPos: { x: Math.round(x * 0.55), y: Math.round(y * 0.55) },
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const edges: IdeaEdge[] = [];
+  for (const rawEdge of data.edges ?? []) {
+    if (
+      !rawEdge ||
+      typeof rawEdge.fromNode !== "string" ||
+      typeof rawEdge.toNode !== "string" ||
+      rawEdge.fromNode === rawEdge.toNode
+    ) {
+      continue;
+    }
+
+    const labelText = typeof rawEdge.label === "string" ? rawEdge.label.trim() : "";
+    const edgeColor = normalizeObsidianColor(rawEdge.color);
+    const isDirected = rawEdge.toEnd !== "none";
+
+    let relId = relationTypes[0].id;
+    if (labelText) {
+      const matched = relByLabel.get(labelText.toLowerCase());
+      if (matched) {
+        relId = matched.id;
+      } else {
+        const customRel: RelationType = {
+          id: createId("rel"),
+          label: labelText,
+          color: edgeColor ?? "#818cf8",
+          lineStyle: "solid",
+          directed: isDirected,
+        };
+        relationTypes.push(customRel);
+        relByLabel.set(labelText.toLowerCase(), customRel);
+        relId = customRel.id;
+      }
+    }
+
+    edges.push({
+      id: typeof rawEdge.id === "string" ? rawEdge.id : createId("edge"),
+      source: rawEdge.fromNode,
+      target: rawEdge.toNode,
+      relationTypeId: relId,
+      directed: isDirected,
+      note: "",
+      createdAt: now,
+    });
+  }
+
+  const cleanName = sourceFilename
+    ? sourceFilename.replace(/\.(canvas|json)$/i, "").replace(/[-_]+/g, " ").trim()
+    : "Canvas de Obsidian";
+
+  return sanitizeBoard({
+    id: createId("board"),
+    name: cleanName || "Canvas de Obsidian",
+    description: "Importado desde formato Obsidian JSON Canvas (.canvas).",
+    nodes,
+    edges,
+    tags,
+    relationTypes,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
 class LocalWorkspaceRepository implements WorkspaceRepository {
   async load(): Promise<WorkspaceDocument | null> {
     if (typeof window === "undefined") return null;
@@ -259,7 +506,10 @@ export function exportBoardAsJson(board: Board): void {
   URL.revokeObjectURL(url);
 }
 
-export function parseImportedBoardJson(raw: string): Board | null {
+/**
+ * Parses either a Brainstorm Connected `.json` export OR a standard Obsidian JSON Canvas `.canvas` file.
+ */
+export function parseImportedBoardJson(raw: string, sourceFilename?: string): Board | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
@@ -269,6 +519,9 @@ export function parseImportedBoardJson(raw: string): Board | null {
     }
     if (isValidBoard(parsed)) {
       return sanitizeBoard(parsed);
+    }
+    if (isObsidianCanvasData(parsed)) {
+      return parseObsidianCanvasToBoard(parsed, sourceFilename);
     }
     return null;
   } catch {

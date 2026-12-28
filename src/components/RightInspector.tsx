@@ -122,6 +122,7 @@ export function RightInspector({ board, impact, onOpenSchemaModal }: RightInspec
   if (selectedNode) {
     return (
       <NodeInspector
+        key={selectedNode.id}
         board={board}
         node={selectedNode}
         nodeMap={nodeMap}
@@ -396,12 +397,6 @@ function NodeInspector({
       });
     }
   }, [titleFocusCounter, titleFocusNodeId, node.id]);
-
-  // Clear wiki autocomplete when switching selected node
-  useEffect(() => {
-    setWikiSuggest(null);
-    setLinkTargetId("");
-  }, [node.id]);
 
   const incidentEdges = useMemo(() => {
     const outgoing: IdeaEdge[] = [];
